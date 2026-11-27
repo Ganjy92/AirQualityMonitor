@@ -1,0 +1,54 @@
+#pragma once
+
+#include <Arduino.h>
+#include <stdint.h>
+
+namespace airmonitor {
+
+class LoggingService;
+
+// WifiManager: station-mode Wi-Fi with automatic reconnection, fallback
+// access point and mDNS.
+//
+// Everything is non-blocking: losing Wi-Fi never stops sensor acquisition.
+// If the station cannot connect within `apFallbackAfterMs`, an access point
+// "<hostname>-setup" is started (dashboard at http://192.168.4.1) and kept
+// until the station connects again.
+class WifiManager {
+  public:
+    explicit WifiManager(LoggingService& log);
+
+    void begin(const char* hostname, const char* ssid, const char* password,
+               const char* apPassword, uint32_t apFallbackAfterMs, bool useMdns);
+
+    // Call every loop iteration.
+    void update(uint32_t nowMs);
+
+    bool isConnected() const;
+    bool isApActive() const { return mApActive; }
+    bool mdnsActive() const { return mMdnsStarted; }
+
+    // Station IP if connected, otherwise AP IP if active, otherwise "".
+    String ipAddress() const;
+
+    // Signal strength in dBm, or 0 when not connected.
+    int32_t rssi() const;
+
+  private:
+    void startAp();
+    void stopAp();
+
+    LoggingService& mLog;
+    const char* mHostname = "";
+    const char* mApPassword = "";
+    uint32_t mApFallbackAfterMs = 30000;
+    bool mUseMdns = false;
+    bool mHasCredentials = false;
+
+    bool mWasConnected = false;
+    bool mApActive = false;
+    bool mMdnsStarted = false;
+    uint32_t mDisconnectedSinceMs = 0;
+};
+
+} // namespace airmonitor

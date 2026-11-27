@@ -1,0 +1,139 @@
+// AirMonitor - ESP8266 (ESP-12E) environmental monitoring station.
+//
+// Main loop (fully non-blocking):
+//   1. poll sensors at their own interval
+//   2. rebuild the API snapshot (raw + derived + warnings)
+//   3. average readings into the history, one sample per resolution period
+//   4. keep Wi-Fi / mDNS alive and serve HTTP requests
+
+#include <Arduino.h>
+#include <LittleFS.h>
+#include <time.h>
+
+#include "AppConfig.h"
+#include "network/WifiManager.h"
+#include "sensors/MockSensor.h"
+#include "sensors/SensorManager.h"
+#include "services/AirQualityService.h"
+#include "services/ApiLayer.h"
+#include "services/HistoryService.h"
+#include "services/LoggingService.h"
+#include "services/TimeService.h"
+#include "web/HttpServer.h"
+
+using namespace airmonitor;
+
+namespace {
+
+AppConfig& gConfig = AppConfig::instance();
+
+LoggingService gLog(gConfig.logLevel);
+TimeService gTime;
+SensorManager gSensors(gConfig.defaultSamplingMs, gConfig.staleAfterIntervals);
+HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
+AirQualityService gAirQuality(gConfig.thresholds);
+ApiLayer gApi(gSensors, gAirQuality);
+WifiManager gWifi(gLog);
+HttpServer gHttp(80, gConfig, gApi, gHistory, gSensors, gWifi, gTime);
+
+#if USE_MOCK_SENSOR
+// Simulated sensor producing every metric, so the whole dashboard is alive.
+MockSensor gMockSensor("mock_env",
+                       "temperature,humidity,pressure,co2,tvoc,eco2,pm25,illuminance,mq135,surfaceTemp",
+                       2000);
+#endif
+
+uint32_t gLastSnapshotMs = 0;
+uint32_t gLastHistoryMs = 0;
+
+void onSensorError(const char* name, const char* message) {
+    gLog.warn("Sensore %s: %s", name, message);
+}
+
+// Unix time when NTP is synced, otherwise uptime seconds.
+uint32_t currentTimestamp() {
+    const time_t now = time(nullptr);
+    return TimeService::isEpochValid(now) ? (uint32_t)now : gTime.uptimeSeconds();
+}
+
+void registerSensor(ISensor& sensor) {
+    if (!sensor.initialize()) {
+        gLog.error("Inizializzazione sensore %s fallita: %s", sensor.name(), sensor.lastError());
+        return;
+    }
+    if (gSensors.add(&sensor)) {
+        gLog.info("Sensore registrato: %s (%s)", sensor.name(), sensor.metrics());
+    } else {
+        gLog.error("Impossibile registrare il sensore %s (limite raggiunto)", sensor.name());
+    }
+}
+
+} // namespace
+
+void setup() {
+    Serial.begin(115200);
+    delay(100);
+    Serial.println();
+
+    gTime = TimeService(millis());
+    gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
+
+    // Filesystem with the dashboard (upload with "Upload Filesystem Image").
+    const bool fsOk = LittleFS.begin();
+    if (!fsOk) {
+        gLog.error("LittleFS non montato: dashboard non disponibile");
+    }
+    gHttp.setFsMounted(fsOk);
+
+    // Sensors.
+    gSensors.setErrorCallback(onSensorError);
+#if USE_MOCK_SENSOR
+    gLog.warn("Modalita' MOCK: i dati sono simulati");
+    registerSensor(gMockSensor);
+#endif
+    if (gSensors.count() == 0) {
+        gLog.warn("Nessun sensore registrato");
+    }
+
+    // Network (non-blocking: the loop starts immediately).
+    gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
+                gConfig.apFallbackAfterMs, gConfig.useMdns);
+
+#if USE_NTP
+    // SNTP runs in the background and re-syncs periodically on its own.
+    configTime(gConfig.timezone, gConfig.ntpServer);
+#endif
+
+    gHttp.begin();
+    gLog.info("Server HTTP avviato sulla porta 80");
+
+    const uint32_t now = millis();
+    gLastSnapshotMs = now;
+    gLastHistoryMs = now;
+}
+
+void loop() {
+    const uint32_t now = millis();
+    gTime.update(now);
+
+    // 1-2. Poll sensors; refresh the snapshot on new data (or at least every
+    //      snapshotIntervalMs, so stale values are detected).
+    const uint8_t fresh = gSensors.poll(now);
+    if (fresh > 0 || (uint32_t)(now - gLastSnapshotMs) >= gConfig.snapshotIntervalMs) {
+        gLastSnapshotMs = now;
+        gApi.update(now);
+        if (fresh > 0) {
+            gHistory.accumulate(gApi.current().raw);
+        }
+    }
+
+    // 3. One averaged history sample per resolution period.
+    if ((uint32_t)(now - gLastHistoryMs) >= gConfig.historyResolutionMs()) {
+        gLastHistoryMs = now;
+        gHistory.commit(currentTimestamp());
+    }
+
+    // 4. Network + HTTP.
+    gWifi.update(now);
+    gHttp.handleClient();
+}

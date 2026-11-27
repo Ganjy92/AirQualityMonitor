@@ -1,0 +1,17 @@
+# PlatformIO
+.pio/
+data/.pio/
+
+# Secrets (never versioned)
+Secrets.h
+
+# IDE
+.vscode/
+.idea/
+*.user.yml
+
+# OS
+.DS_Store
+Thumbs.db
+
+.fake
