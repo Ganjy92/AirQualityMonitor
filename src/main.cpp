@@ -9,7 +9,8 @@
 #include <Arduino.h>
 #include <LittleFS.h>
 #include <time.h>
-
+#include <Wire.h>
+#include "sensors/Ens160.h"
 #include "AppConfig.h"
 #include "network/WifiManager.h"
 #include "sensors/MockSensor.h"
@@ -30,6 +31,10 @@ AppConfig& gConfig = AppConfig::instance();
 LoggingService gLog(gConfig.logLevel);
 TimeService gTime;
 SensorManager gSensors(gConfig.defaultSamplingMs, gConfig.staleAfterIntervals);
+
+// Sensore ambientale principale
+Ens160 gEnvSensor;
+
 HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
 AirQualityService gAirQuality(gConfig.thresholds);
 ApiLayer gApi(gSensors, gAirQuality);
@@ -68,6 +73,43 @@ void registerSensor(ISensor& sensor) {
     }
 }
 
+void scanI2cBus() {
+
+    Serial.println();
+    Serial.println(F("=== I2C Scan ==="));
+
+    uint8_t found = 0;
+
+    for (uint8_t address = 1; address < 127; ++address) {
+
+        Wire.beginTransmission(address);
+        uint8_t error = Wire.endTransmission();
+
+        if (error == 0) {
+
+            Serial.print(F("I2C device found at 0x"));
+
+            if (address < 16) {
+                Serial.print('0');
+            }
+
+            Serial.println(address, HEX);
+
+            ++found;
+        }
+    }
+
+    if (found == 0) {
+        Serial.println(F("No I2C devices found"));
+    } else {
+        Serial.print(F("Total devices: "));
+        Serial.println(found);
+    }
+
+    Serial.println(F("================"));
+    Serial.println();
+}
+
 } // namespace
 
 void setup() {
@@ -75,6 +117,11 @@ void setup() {
     delay(100);
     Serial.println();
 
+    // I2C (ESP12E / NodeMCU)
+    Wire.begin(D2, D1);      // SDA, SCL
+    Wire.setClock(100000);
+    scanI2cBus();
+    
     gTime = TimeService(millis());
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
 
@@ -87,13 +134,18 @@ void setup() {
 
     // Sensors.
     gSensors.setErrorCallback(onSensorError);
-#if USE_MOCK_SENSOR
+
+    #if USE_MOCK_SENSOR
+
     gLog.warn("Modalita' MOCK: i dati sono simulati");
     registerSensor(gMockSensor);
-#endif
-    if (gSensors.count() == 0) {
-        gLog.warn("Nessun sensore registrato");
-    }
+
+    #else
+
+    registerSensor(gEnvSensor);
+
+    #endif
+
 
     // Network (non-blocking: the loop starts immediately).
     gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
