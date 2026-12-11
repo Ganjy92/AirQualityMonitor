@@ -1,0 +1,245 @@
+# AirMonitor — ESP8266 Air Quality Monitor
+
+An indoor environmental monitoring station built on an **ESP8266 (ESP-12E / NodeMCU)**.
+It reads air-quality sensors, computes derived comfort and risk indicators, keeps a 24-hour
+history in RAM and serves everything through a **REST API** and a **web dashboard** hosted
+directly on the device.
+
+---
+
+## Features
+
+- **Live measurements**: temperature, relative humidity, TVOC and eCO₂ from an ENS160 + AHT21 module.
+- **Derived metrics**: dew point, absolute humidity, plus comfort, ventilation, mold risk and condensation risk indicators.
+- **Warnings**: plain-language advice when humidity, temperature, CO₂, PM2.5 or mold/condensation risk cross a threshold.
+- **24 h history**: one averaged sample every 5 minutes (288 samples) in a ring buffer, with min/max/mean statistics.
+- **Web dashboard**: responsive (Bootstrap 5), dark/light theme, metric cards, history charts (Chart.js) with 1/6/12/24 h ranges, device diagnostics.
+- **REST API** (`/api/v1/*`) returning JSON.
+- **Networking**: Wi-Fi station mode with auto-reconnect, a fallback access point when the network can't be reached, mDNS (`http://<hostname>.local`) and NTP time sync.
+- **Fully non-blocking main loop**.
+- **Pluggable sensors**: drivers implement a common `ISensor` interface, so adding hardware doesn't touch the application logic.
+- **Mock sensor mode**: simulated data for every metric, for developing the dashboard without hardware.
+- **Host unit tests** for the hardware-independent logic.
+
+---
+
+## Hardware
+
+| Component | Notes |
+|---|---|
+| ESP8266 ESP-12E/F board (NodeMCU, Wemos D1 mini, …) | 4 MB flash |
+| ENS160 + AHT21 combo module | I²C, ENS160 @ `0x52`, AHT21 @ `0x38` |
+
+**Wiring (I²C, 100 kHz)**
+
+| Sensor pin | ESP8266 pin |
+|---|---|
+| SDA | D2 (GPIO4) |
+| SCL | D1 (GPIO5) |
+| VCC | 3V3 |
+| GND | GND |
+
+At boot the firmware scans the I²C bus and prints the devices it finds on the serial monitor (115200 baud), which helps with wiring checks.
+
+> The AHT21 temperature/humidity readings are written back to the ENS160 as environmental
+> compensation, so the TVOC/eCO₂ values are more accurate.
+
+---
+
+## Project structure
+
+```
+include/            Shared headers: configuration, metric model, derived-metric formulas
+  AppConfig.h         All tunable parameters (intervals, history, thresholds)
+  Secrets.example.h   Template for the Wi-Fi credentials (copy to Secrets.h)
+  ISensor.h           Sensor driver interface
+src/
+  main.cpp            Setup and non-blocking main loop
+  sensors/            ENS160+AHT21 driver, mock sensor, SensorManager
+  services/           Air quality, history/statistics, API snapshot, logging, time
+  network/            Wi-Fi, fallback access point, mDNS
+  web/                HTTP server and REST API
+data/               Web dashboard (uploaded to LittleFS)
+test/test_native/   Unity unit tests run on the host
+platformio.ini      Build environments (esp12e, native)
+```
+
+---
+
+## Getting started
+
+### 1. Requirements
+
+- [PlatformIO](https://platformio.org/) (VS Code extension or CLI)
+- For the host tests only: a native `gcc`/`g++` in `PATH` (e.g. MSYS2/MinGW on Windows)
+
+### 2. Configure credentials
+
+Credentials are **never committed**. Copy the template and fill in your own values:
+
+```bash
+cp include/Secrets.example.h include/Secrets.h
+```
+
+Then edit `include/Secrets.h`:
+
+| Constant | Purpose |
+|---|---|
+| `kWifiSsid` / `kWifiPassword` | Your Wi-Fi network |
+| `kApPassword` | Password of the fallback access point (min. 8 characters). **Change the default.** |
+| `kNtpServer` | NTP server (default `pool.ntp.org`) |
+| `kDeviceName` / `kHostname` | Device name and mDNS hostname |
+
+`Secrets.h` is listed in `.gitignore`. If it's missing, the firmware builds with placeholders and starts its own access point straight away.
+
+### 3. Build and flash
+
+```bash
+pio run -e esp12e                 # build firmware
+pio run -e esp12e -t upload       # flash firmware
+pio run -e esp12e -t uploadfs     # flash the dashboard (data/) to LittleFS
+pio device monitor                # serial monitor (115200 baud)
+```
+
+> Upload the **filesystem image** as well. Without it the dashboard isn't served,
+> but the REST API still works.
+
+### 4. Open the dashboard
+
+- On your network: `http://<hostname>.local` (mDNS) or the IP address printed on the serial monitor.
+- If the device can't join Wi-Fi within 30 s, it starts an access point named
+  `<hostname>-setup`. Connect to it and open the IP printed on the serial monitor (usually `192.168.4.1`).
+  The access point shuts down automatically once the station connection comes back.
+
+The dashboard loads Bootstrap, Bootstrap Icons and Chart.js from a CDN, so the **browser** needs
+Internet access for full styling and charts. Without it the page still works, with basic styling and no chart.
+
+---
+
+## Build options
+
+Set these in `build_flags` in `platformio.ini`:
+
+| Flag | Default | Effect |
+|---|---|---|
+| `USE_MOCK_SENSOR` | `0` | `1` = use simulated data for every metric instead of the real sensor |
+| `USE_MDNS` | `1` | Advertise the device as `<hostname>.local` |
+| `USE_NTP` | `1` | Sync the clock via NTP (timezone: Europe/Rome, with DST) |
+
+When mock mode is on, the API reports `"simulated": true` and the dashboard shows a **SIMULATO** badge.
+
+---
+
+## Metrics
+
+### Raw metrics
+
+| Key | Unit | Provided by |
+|---|---|---|
+| `temperature` | °C | AHT21 |
+| `humidity` | % RH | AHT21 |
+| `tvoc` | ppb | ENS160 |
+| `eco2` | ppm (estimated) | ENS160 |
+| `pressure`, `co2`, `pm25`, `illuminance`, `mq135`, `surfaceTemp` | various | Reserved for future sensors / mock mode |
+
+Every value has a **status**: `valid`, `stale` (not updated for 3 sampling intervals) or `invalid`.
+
+### Derived metrics
+
+| Key | Description |
+|---|---|
+| `dewPoint` | Dew point (°C), Magnus formula |
+| `absoluteHumidity` | Absolute humidity (g/m³) |
+| `comfort` | Temperature comfort indicator |
+| `ventilation` | CO₂-based ventilation indicator (needs a measured `co2` sensor) |
+| `moldRisk` | Humidity above threshold, tracked over time |
+| `condensationRisk` | Surface temperature vs. dew point (needs `surfaceTemp`) |
+
+Indicators use one scale: **0 = good, 1 = attention, 2 = bad**.
+
+### Default thresholds (`AppConfig.h`)
+
+| Parameter | Value |
+|---|---|
+| High / very high humidity | 70 % / 80 % RH |
+| Low humidity | 30 % RH |
+| Comfort temperature range | 18–26 °C (±2 °C tolerance = "attention") |
+| Mold risk | ≥ 70 % RH for ≥ 6 h |
+| Condensation margin | 2 °C above dew point |
+| Ventilation (CO₂) | good < 800 ppm, poor ≥ 1000 ppm |
+| PM2.5 | > 25 µg/m³ |
+
+---
+
+## REST API
+
+All endpoints are `GET` and return JSON. Responses aren't cached (`Cache-Control: no-store`).
+
+| Endpoint | Description |
+|---|---|
+| `/api/v1/current` | Latest raw + derived metrics (value, unit, status) and active warnings |
+| `/api/v1/history?hours=N` | Averaged samples over the last *N* hours (default/max 24), streamed |
+| `/api/v1/statistics?hours=N` | Min / max / mean / count per metric over the window |
+| `/api/v1/sensors` | Registered sensors: metrics, status, last error, interval, age of the last reading |
+| `/api/v1/status` | Device diagnostics: Wi-Fi, IP, RSSI, uptime, free heap, free storage, NTP sync, firmware version |
+| `/api/v1/config` | Device name, refresh/sampling intervals, history settings, thresholds |
+
+Example: `GET /api/v1/current`
+
+```json
+{
+  "timestamp": 1765450000,
+  "simulated": false,
+  "metrics": {
+    "temperature": { "value": 21.4, "unit": "°C", "status": "valid" },
+    "humidity":    { "value": 72.1, "unit": "%",  "status": "valid" },
+    "dewPoint":    { "value": 16.2, "unit": "°C", "status": "valid" },
+    "moldRisk":    { "value": 1,    "unit": "",   "status": "valid" }
+  },
+  "warnings": [
+    { "code": "HIGH_HUMIDITY", "severity": "warning",
+      "message": "Umidità elevata: si consiglia di arieggiare la stanza." }
+  ]
+}
+```
+
+Warning codes: `HIGH_HUMIDITY`, `LOW_HUMIDITY`, `TEMPERATURE`, `MOLD_RISK`, `VENTILATION`,
+`CONDENSATION`, `PM25`. Warning messages and the dashboard are in Italian.
+
+---
+
+## How it works
+
+The main loop never blocks:
+
+1. **Poll sensors**: each sensor is read at its own interval (10 s for the ENS160+AHT21).
+2. **Build the API snapshot**: raw values, derived metrics and warnings, refreshed on new data or at least every second, so stale values get flagged.
+3. **Record history**: readings are averaged and committed as one sample every 5 minutes, with a Unix timestamp when NTP is synced, otherwise uptime.
+4. **Serve the network**: Wi-Fi/mDNS upkeep and HTTP requests.
+
+### Adding a sensor
+
+1. Implement `ISensor` (`name`, `initialize`, `readOnce`, `metrics`, `contribute`, `status`, `lastError`, `interval`).
+2. Declare which metric keys it provides, e.g. `"pressure,pm25"`.
+3. Register it in `setup()` with `registerSensor(...)`.
+
+The API, history and dashboard pick up the new metrics automatically.
+
+---
+
+## Testing
+
+The hardware-independent logic is covered by Unity tests run on the host: formulas, indicators, thresholds, invalid values, metric parsing, ring buffer, statistics, history aggregation, `millis()` rollover, and the sensor manager with the air-quality service.
+
+```bash
+pio test -e native
+```
+
+---
+
+## Security notes
+
+- Wi-Fi credentials live only in `include/Secrets.h`, which is git-ignored. Never commit it.
+- Change the fallback access point password before deploying.
+- The HTTP server has no authentication and uses plain HTTP. Use it only on trusted local networks.
+- Credentials aren't persisted to flash by the Wi-Fi stack (`WiFi.persistent(false)`).
