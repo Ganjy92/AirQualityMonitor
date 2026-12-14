@@ -9,7 +9,8 @@ directly on the device.
 
 ## Features
 
-- **Live measurements**: temperature, relative humidity, TVOC and eCO₂ from an ENS160 + AHT21 module.
+- **Live measurements**: temperature, relative humidity and pressure from a BME280 (or BMP280), TVOC and eCO₂ from an ENS160 + AHT21 module.
+- **Gas sensor compensation**: the BME280 readings feed the ENS160 temperature/humidity compensation, with automatic fallback to the AHT21.
 - **Derived metrics**: dew point, absolute humidity, plus comfort, ventilation, mold risk and condensation risk indicators.
 - **Warnings**: plain-language advice when humidity, temperature, CO₂, PM2.5 or mold/condensation risk cross a threshold.
 - **24 h history**: one averaged sample every 5 minutes (288 samples) in a ring buffer, with min/max/mean statistics.
@@ -28,9 +29,12 @@ directly on the device.
 | Component | Notes |
 |---|---|
 | ESP8266 ESP-12E/F board (NodeMCU, Wemos D1 mini, …) | 4 MB flash |
+| BME280 (or BMP280) | I²C @ `0x76` or `0x77`, auto-detected |
 | ENS160 + AHT21 combo module | I²C, ENS160 @ `0x52`, AHT21 @ `0x38` |
 
 **Wiring (I²C, 100 kHz)**
+
+All sensors share the same I²C bus:
 
 | Sensor pin | ESP8266 pin |
 |---|---|
@@ -41,8 +45,19 @@ directly on the device.
 
 At boot the firmware scans the I²C bus and prints the devices it finds on the serial monitor (115200 baud), which helps with wiring checks.
 
-> The AHT21 temperature/humidity readings are written back to the ENS160 as environmental
-> compensation, so the TVOC/eCO₂ values are more accurate.
+### Gas sensor compensation
+
+The ENS160 needs the ambient temperature and humidity to compute accurate TVOC/eCO₂ values.
+Each cycle, the firmware writes them to the ENS160 compensation registers, choosing the source like this:
+
+| Detected hardware | Temperature / humidity published | ENS160 compensation |
+|---|---|---|
+| BME280 | BME280 (T, RH, pressure) | BME280 |
+| BMP280 (no humidity sensor) | T + pressure from BMP280, RH from AHT21 | T from BMP280, RH from AHT21 |
+| No BME/BMP280 | AHT21 | AHT21 |
+
+If the BME280 readings are older than 30 s (e.g. bus error), the ENS160 falls back to the AHT21 automatically.
+The BME280 is read before the ENS160 in every cycle, so the compensation always uses the latest values.
 
 ---
 
@@ -55,7 +70,7 @@ include/            Shared headers: configuration, metric model, derived-metric 
   ISensor.h           Sensor driver interface
 src/
   main.cpp            Setup and non-blocking main loop
-  sensors/            ENS160+AHT21 driver, mock sensor, SensorManager
+  sensors/            BME280/BMP280 and ENS160+AHT21 drivers, mock sensor, SensorManager
   services/           Air quality, history/statistics, API snapshot, logging, time
   network/            Wi-Fi, fallback access point, mDNS
   web/                HTTP server and REST API
@@ -136,11 +151,12 @@ When mock mode is on, the API reports `"simulated": true` and the dashboard show
 
 | Key | Unit | Provided by |
 |---|---|---|
-| `temperature` | °C | AHT21 |
-| `humidity` | % RH | AHT21 |
+| `temperature` | °C | BME280/BMP280 (AHT21 if absent) |
+| `humidity` | % RH | BME280 (AHT21 with a BMP280 or without BME) |
+| `pressure` | hPa | BME280/BMP280 |
 | `tvoc` | ppb | ENS160 |
 | `eco2` | ppm (estimated) | ENS160 |
-| `pressure`, `co2`, `pm25`, `illuminance`, `mq135`, `surfaceTemp` | various | Reserved for future sensors / mock mode |
+| `co2`, `pm25`, `illuminance`, `mq135`, `surfaceTemp` | various | Reserved for future sensors / mock mode |
 
 Every value has a **status**: `valid`, `stale` (not updated for 3 sampling intervals) or `invalid`.
 
@@ -212,7 +228,7 @@ Warning codes: `HIGH_HUMIDITY`, `LOW_HUMIDITY`, `TEMPERATURE`, `MOLD_RISK`, `VEN
 
 The main loop never blocks:
 
-1. **Poll sensors**: each sensor is read at its own interval (10 s for the ENS160+AHT21).
+1. **Poll sensors**: each sensor is read at its own interval (5 s for the BME280, 10 s for the ENS160+AHT21).
 2. **Build the API snapshot**: raw values, derived metrics and warnings, refreshed on new data or at least every second, so stale values get flagged.
 3. **Record history**: readings are averaged and committed as one sample every 5 minutes, with a Unix timestamp when NTP is synced, otherwise uptime.
 4. **Serve the network**: Wi-Fi/mDNS upkeep and HTTP requests.

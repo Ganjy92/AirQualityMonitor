@@ -2,6 +2,9 @@
 
 namespace airmonitor {
 
+static constexpr uint8_t ENS160_PART_ID = 0x00; // reads 0x0160
+static constexpr uint16_t ENS160_PART_ID_VALUE = 0x0160;
+
 static constexpr uint8_t ENS160_OPMODE = 0x10;
 
 static constexpr uint8_t ENS160_TEMP_IN = 0x13;
@@ -18,11 +21,20 @@ Ens160::Ens160(
 }
 
 const char* Ens160::name() const {
-    return "ENS160+AHT21";
+    return _ahtPresent ? "ENS160+AHT21" : "ENS160";
 }
 
 const char* Ens160::metrics() const {
-    return "temperature,humidity,tvoc,eco2";
+    if (publishesTemperature() && publishesHumidity()) {
+        return "temperature,humidity,tvoc,eco2";
+    }
+    if (publishesHumidity()) {
+        return "humidity,tvoc,eco2"; // e.g. BMP280: no humidity sensor
+    }
+    if (publishesTemperature()) {
+        return "temperature,tvoc,eco2";
+    }
+    return "tvoc,eco2";
 }
 
 MetricStatus Ens160::status() const {
@@ -40,16 +52,22 @@ uint32_t Ens160::interval() const {
 bool Ens160::initialize() {
 
     Wire.beginTransmission(_aht21);
+    _ahtPresent = (Wire.endTransmission() == 0);
 
-    if (Wire.endTransmission() != 0) {
+    // The AHT21 is mandatory only when it has to publish a metric.
+    if (!_ahtPresent && (publishesTemperature() || publishesHumidity())) {
         _error = "AHT21 not found";
         return false;
     }
 
-    Wire.beginTransmission(_ens160);
+    // The ADDR pin selects 0x52 (low) or 0x53 (high): try the configured
+    // address first, then the other one.
+    const uint8_t preferred = _ens160;
+    const uint8_t alternate = (preferred == 0x52) ? 0x53 : 0x52;
 
-    if (Wire.endTransmission() != 0) {
-        _error = "ENS160 not found";
+    if (!probeEns160(preferred) && !probeEns160(alternate)) {
+        _ens160 = preferred;
+        _error = "ENS160 not found (0x52/0x53)";
         return false;
     }
 
@@ -72,15 +90,38 @@ bool Ens160::initialize() {
 
 bool Ens160::readOnce() {
 
-    if (!readAht21()) {
+    // Compensation from the external source (NaN when missing or stale).
+    const float envTemp = _env ? _env->compensationTemperature() : NAN;
+    const float envHum  = _env ? _env->compensationHumidity() : NAN;
+
+    // Read the AHT21 when it publishes a metric or must cover a gap.
+    const bool needAht = _ahtPresent &&
+        (publishesTemperature() || publishesHumidity() ||
+         isnan(envTemp) || isnan(envHum));
+
+    if (needAht && !readAht21()) {
         return false;
     }
 
-    if (!updateCompensation()) {
-        return false;
-    }
+    const float compTemp = !isnan(envTemp) ? envTemp : (needAht ? _temperature : NAN);
+    const float compHum  = !isnan(envHum)  ? envHum  : (needAht ? _humidity : NAN);
 
-    delay(50);
+    if (!isnan(compTemp) && !isnan(compHum)) {
+        if (!updateCompensation(compTemp, compHum)) {
+            return false;
+        }
+        if (!isnan(envTemp) && !isnan(envHum)) {
+            _compSource = "BME280";
+        } else if (isnan(envTemp) && isnan(envHum)) {
+            _compSource = "AHT21";
+        } else {
+            _compSource = "BMP280+AHT21";
+        }
+        delay(50);
+    } else {
+        // No valid data: the ENS160 keeps its last (or default) compensation.
+        _compSource = "none";
+    }
 
     if (!readEns160()) {
         return false;
@@ -89,6 +130,30 @@ bool Ens160::readOnce() {
     _status = MetricStatus::Valid;
     _error = "";
 
+    return true;
+}
+
+bool Ens160::probeEns160(uint8_t address) {
+
+    Wire.beginTransmission(address);
+    Wire.write(ENS160_PART_ID);
+
+    if (Wire.endTransmission(false) != 0) {
+        return false;
+    }
+
+    if (Wire.requestFrom((int)address, 2) != 2) {
+        return false;
+    }
+
+    const uint8_t lo = Wire.read();
+    const uint8_t hi = Wire.read();
+
+    if ((uint16_t)((hi << 8) | lo) != ENS160_PART_ID_VALUE) {
+        return false;
+    }
+
+    _ens160 = address;
     return true;
 }
 
@@ -139,13 +204,14 @@ bool Ens160::readAht21() {
     return true;
 }
 
-bool Ens160::updateCompensation() {
+bool Ens160::updateCompensation(float temperature, float humidity) {
 
-    int16_t tempReg =
-        (int16_t)((_temperature + 273.15f) * 64.0f);
+    // ENS160 format: Kelvin * 64 and %RH * 512 (unsigned 16 bit).
+    uint16_t tempReg =
+        (uint16_t)((temperature + 273.15f) * 64.0f);
 
     uint16_t rhReg =
-        (uint16_t)(_humidity * 512.0f);
+        (uint16_t)(humidity * 512.0f);
 
     Wire.beginTransmission(_ens160);
 
@@ -208,11 +274,15 @@ void Ens160::contribute(
     Measurements& out,
     MetricStatus status) const {
 
-    out[kTemperature].value  = _temperature;
-    out[kTemperature].status = status;
+    if (publishesTemperature()) {
+        out[kTemperature].value  = _temperature;
+        out[kTemperature].status = status;
+    }
 
-    out[kHumidity].value  = _humidity;
-    out[kHumidity].status = status;
+    if (publishesHumidity()) {
+        out[kHumidity].value  = _humidity;
+        out[kHumidity].status = status;
+    }
 
     out[kTvoc].value  = (float)_tvoc;
     out[kTvoc].status = status;

@@ -10,6 +10,7 @@
 #include <LittleFS.h>
 #include <time.h>
 #include <Wire.h>
+#include "sensors/Bme280.h"
 #include "sensors/Ens160.h"
 #include "AppConfig.h"
 #include "network/WifiManager.h"
@@ -32,7 +33,10 @@ LoggingService gLog(gConfig.logLevel);
 TimeService gTime;
 SensorManager gSensors(gConfig.defaultSamplingMs, gConfig.staleAfterIntervals);
 
-// Sensore ambientale principale
+// Temperatura / umidita' / pressione (BME280, oppure BMP280 senza umidita').
+Bme280 gBme;
+
+// Sensore gas (TVOC, eCO2), compensato con i valori del BME280.
 Ens160 gEnvSensor;
 
 HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
@@ -61,16 +65,17 @@ uint32_t currentTimestamp() {
     return TimeService::isEpochValid(now) ? (uint32_t)now : gTime.uptimeSeconds();
 }
 
-void registerSensor(ISensor& sensor) {
+bool registerSensor(ISensor& sensor) {
     if (!sensor.initialize()) {
         gLog.error("Inizializzazione sensore %s fallita: %s", sensor.name(), sensor.lastError());
-        return;
+        return false;
     }
     if (gSensors.add(&sensor)) {
         gLog.info("Sensore registrato: %s (%s)", sensor.name(), sensor.metrics());
-    } else {
-        gLog.error("Impossibile registrare il sensore %s (limite raggiunto)", sensor.name());
+        return true;
     }
+    gLog.error("Impossibile registrare il sensore %s (limite raggiunto)", sensor.name());
+    return false;
 }
 
 void scanI2cBus() {
@@ -142,7 +147,17 @@ void setup() {
 
     #else
 
-    registerSensor(gEnvSensor);
+    // Il BME280 va registrato per primo: in ogni ciclo viene letto prima
+    // dell'ENS160, che usa i suoi valori per la compensazione.
+    if (registerSensor(gBme)) {
+        gLog.info("%s su I2C 0x%02X: compensazione ENS160 attiva", gBme.name(), gBme.address());
+        gEnvSensor.setEnvironmentSource(&gBme);
+    } else {
+        gLog.warn("BME280 non disponibile: compensazione ENS160 con AHT21");
+    }
+    if (registerSensor(gEnvSensor)) {
+        gLog.info("ENS160 su I2C 0x%02X", gEnvSensor.address());
+    }
 
     #endif
 
