@@ -139,6 +139,32 @@ body {
 .status-stale { background-color: var(--warn); color: #212529; }
 .insight-info { border-left-color: var(--accent); }
 
+/* Remote sensors: dashed border + badge with the device name. */
+.metric-card.remote {
+    border-style: dashed;
+    border-color: var(--accent);
+}
+
+.metric-card.remote .name {
+    text-transform: none;
+}
+
+.remote-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    margin-top: 0.35rem;
+    font-size: 0.72rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 1rem;
+    border: 1px solid var(--accent);
+    color: var(--accent);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .simulated-badge {
     background-color: var(--warn);
     color: #212529;

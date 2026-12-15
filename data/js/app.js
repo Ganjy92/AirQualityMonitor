@@ -101,11 +101,14 @@ function statusBadge(status) {
     return '<span class="status-badge status-invalid ms-auto">n/d</span>';
 }
 
-function renderCards(current) {
+function renderCards(current, remote) {
     const container = document.getElementById("metric-cards");
     container.innerHTML = "";
-    if (!current || !current.metrics) return;
+    if (current && current.metrics) renderLocalCards(container, current);
+    if (remote && remote.devices) renderRemoteCards(container, remote);
+}
 
+function renderLocalCards(container, current) {
     for (const key of Object.keys(METRIC_META)) {
         const m = current.metrics[key];
         if (!m) continue; // metric not provided by any sensor
@@ -122,6 +125,40 @@ function renderCards(current) {
                 <div class="name">${meta.label}</div>
             </div>`;
         container.appendChild(card);
+    }
+}
+
+// Remote values are generic: shown as they arrive (name, value, unit).
+// Strings come from other devices, so they are inserted as text only.
+function fmtRemote(value, unit) {
+    if (!isNum(value)) return "—";
+    const v = Math.abs(value) >= 100 || Number.isInteger(value) ? value.toFixed(0) : value.toFixed(1);
+    return v + (unit ? " " + unit : "");
+}
+
+function renderRemoteCards(container, remote) {
+    for (const dev of remote.devices) {
+        for (const s of dev.sensors || []) {
+            const card = el("div", "col-6 col-md-4 col-lg-3");
+            card.innerHTML = `
+                <div class="metric-card remote">
+                    <div class="d-flex align-items-center mb-2">
+                        <span class="icon"><i class="bi bi-broadcast"></i></span>
+                        ${statusBadge(dev.status)}
+                    </div>
+                    <div class="value"></div>
+                    <div class="name"></div>
+                    <div class="remote-badge" title="Sensore remoto">
+                        <i class="bi bi-broadcast-pin"></i><span></span>
+                    </div>
+                </div>`;
+            card.querySelector(".value").textContent = fmtRemote(s.value, s.unit);
+            card.querySelector(".name").textContent = s.name;
+            card.querySelector(".remote-badge span").textContent = "remoto · " + dev.device;
+            card.querySelector(".remote-badge").title =
+                `Sensore remoto "${dev.device}", aggiornato ${dev.ageSeconds}s fa`;
+            container.appendChild(card);
+        }
     }
 }
 
@@ -186,7 +223,8 @@ function renderDiagnostics(status) {
         ["Heap libero", formatBytes(status.freeHeap)],
         ["Flash libero", formatBytes(status.freeStorage)],
         ["NTP", status.ntpSynced ? "sincronizzato" : "non sincronizzato"],
-        ["Sensori", status.sensorCount],
+        ["Sensori locali", status.sensorCount],
+        ["Dispositivi remoti", status.remoteDeviceCount],
         ["Campioni storico", status.historySamples],
         ["Firmware", status.firmwareVersion || "—"],
     ];
@@ -341,9 +379,9 @@ async function fetchHistory() {
 }
 
 async function fetchAll() {
-    const [current, status] = await Promise.all([api("current"), api("status")]);
+    const [current, status, remote] = await Promise.all([api("current"), api("status"), api("remote")]);
     renderHeader(current, status);
-    renderCards(current);
+    renderCards(current, remote);
     renderInsights(current);
     renderDiagnostics(status);
 

@@ -10,6 +10,7 @@
 #include "sensors/SensorManager.h"
 #include "services/ApiLayer.h"
 #include "services/HistoryService.h"
+#include "services/RemoteSensorRegistry.h"
 #include "services/TimeService.h"
 
 namespace airmonitor {
@@ -32,12 +33,14 @@ void putMetric(JsonObject parent, const char* key, const MetricValue& v) {
 } // namespace
 
 HttpServer::HttpServer(uint16_t port, const AppConfig& config, ApiLayer& api, HistoryService& history,
-                       SensorManager& sensors, WifiManager& wifi, TimeService& time)
+                       SensorManager& sensors, RemoteSensorRegistry& remote, WifiManager& wifi,
+                       TimeService& time)
     : mServer(port),
       mConfig(config),
       mApi(api),
       mHistory(history),
       mSensors(sensors),
+      mRemote(remote),
       mWifi(wifi),
       mTime(time) {}
 
@@ -50,6 +53,10 @@ void HttpServer::begin() {
     mServer.on("/api/v1/sensors", HTTP_GET, [this]() { handleApiSensors(); });
     mServer.on("/api/v1/status", HTTP_GET, [this]() { handleApiStatus(); });
     mServer.on("/api/v1/config", HTTP_GET, [this]() { handleApiConfig(); });
+    mServer.on("/api/v1/remote", HTTP_POST, [this]() { handleApiRemotePost(); });
+    mServer.on("/api/v1/remote", HTTP_GET, [this]() { handleApiRemoteGet(); });
+    // Needed to read the X-Api-Key header in handleApiRemotePost().
+    mServer.collectHeaders("X-Api-Key");
     if (mFsMounted) {
         mServer.serveStatic("/css", LittleFS, "/css", "max-age=3600");
         mServer.serveStatic("/js", LittleFS, "/js", "max-age=3600");
@@ -203,6 +210,27 @@ void HttpServer::handleApiSensors() {
             o["lastReadAgeMs"] = age;
         }
         o["simulated"] = s->isSimulated();
+        o["remote"] = false;
+    }
+
+    // Remote devices, listed the same way.
+    mRemote.purge(now);
+    for (uint8_t i = 0; i < mRemote.deviceCount(); ++i) {
+        const RemoteSensorRegistry::Device* d = mRemote.deviceAt(i);
+        String names;
+        for (uint8_t r = 0; r < d->count; ++r) {
+            if (r) names += ',';
+            names += d->readings[r].name;
+        }
+        JsonObject o = arr.add<JsonObject>();
+        o["name"] = d->id;
+        o["metrics"] = names;
+        o["status"] = toString(mRemote.statusOf(*d, now));
+        o["lastError"] = "";
+        o["intervalMs"] = d->intervalMs;
+        o["lastReadAgeMs"] = mRemote.ageMs(*d, now);
+        o["simulated"] = false;
+        o["remote"] = true;
     }
     String body;
     serializeJson(doc, body);
@@ -235,6 +263,8 @@ void HttpServer::handleApiStatus() {
     doc["ntpSynced"] = TimeService::isEpochValid(now);
     doc["firmwareVersion"] = mConfig.firmwareVersion;
     doc["sensorCount"] = mSensors.count();
+    mRemote.purge(millis());
+    doc["remoteDeviceCount"] = mRemote.deviceCount();
     doc["historySamples"] = mHistory.size();
     doc["simulated"] = mSensors.anySimulated();
 
@@ -266,6 +296,143 @@ void HttpServer::handleApiConfig() {
     th["ventilationPoor"] = mConfig.thresholds.ventilationPoor;
     th["pm25High"] = mConfig.thresholds.pm25High;
 
+    String body;
+    serializeJson(doc, body);
+    sendJson(body);
+}
+
+void HttpServer::sendError(int code, const char* message) {
+    JsonDocument doc;
+    doc["error"] = message;
+    String body;
+    serializeJson(doc, body);
+    sendJson(body, code);
+}
+
+// POST /api/v1/remote
+//
+// {
+//   "device": "balcony",                  required, 1..23 chars [A-Za-z0-9._-]
+//   "interval": 60,                       optional, seconds between posts
+//   "sensors": [                          required, 1..8 items
+//     { "name": "Temperatura", "value": 12.4, "unit": "°C" }
+//   ]
+// }
+//
+// Each post replaces all the values of that device.
+void HttpServer::handleApiRemotePost() {
+    static constexpr size_t kMaxBody = 2048;
+
+    if (mConfig.remoteApiKey != nullptr && mConfig.remoteApiKey[0] != '\0' &&
+        mServer.header("X-Api-Key") != mConfig.remoteApiKey) {
+        sendError(401, "missing or wrong X-Api-Key");
+        return;
+    }
+    if (!mServer.hasArg("plain")) {
+        sendError(400, "empty body: send a JSON payload");
+        return;
+    }
+    const String& body = mServer.arg("plain");
+    if (body.length() > kMaxBody) {
+        sendError(413, "payload too large (max 2048 bytes)");
+        return;
+    }
+
+    JsonDocument doc;
+    if (deserializeJson(doc, body) != DeserializationError::Ok) {
+        sendError(400, "invalid JSON");
+        return;
+    }
+
+    const char* device = doc["device"] | (const char*)nullptr;
+    if (!RemoteSensorRegistry::isValidId(device)) {
+        sendError(400, "'device' required: 1-23 chars, letters, digits, '.', '_', '-'");
+        return;
+    }
+
+    uint32_t intervalMs = 0;
+    if (!doc["interval"].isNull()) {
+        if (!doc["interval"].is<float>() || !(doc["interval"].as<float>() > 0.0f)) {
+            sendError(400, "'interval' must be a positive number of seconds");
+            return;
+        }
+        intervalMs = (uint32_t)(doc["interval"].as<float>() * 1000.0f);
+    }
+
+    JsonArrayConst sensors = doc["sensors"].as<JsonArrayConst>();
+    if (sensors.isNull() || sensors.size() == 0 || sensors.size() > RemoteSensorRegistry::kMaxReadings) {
+        sendError(400, "'sensors' must be an array of 1-8 items");
+        return;
+    }
+
+    RemoteSensorRegistry::Reading readings[RemoteSensorRegistry::kMaxReadings];
+    uint8_t count = 0;
+    for (JsonObjectConst s : sensors) {
+        const char* name = s["name"] | (const char*)nullptr;
+        const char* unit = s["unit"] | (const char*)nullptr;
+        if (!RemoteSensorRegistry::isValidName(name)) {
+            sendError(400, "each sensor needs a 'name' of 1-23 bytes");
+            return;
+        }
+        if (!RemoteSensorRegistry::isValidUnit(unit)) {
+            sendError(400, "each sensor needs a 'unit' string of 0-11 bytes (\"\" if none)");
+            return;
+        }
+        if (!s["value"].is<float>() || !isfinite(s["value"].as<float>())) {
+            sendError(400, "each sensor needs a numeric 'value'");
+            return;
+        }
+        RemoteSensorRegistry::Reading& r = readings[count++];
+        strncpy(r.name, name, sizeof(r.name) - 1);
+        r.name[sizeof(r.name) - 1] = '\0';
+        strncpy(r.unit, unit, sizeof(r.unit) - 1);
+        r.unit[sizeof(r.unit) - 1] = '\0';
+        r.value = s["value"].as<float>();
+    }
+
+    switch (mRemote.update(device, readings, count, intervalMs, millis())) {
+        case RemoteSensorRegistry::UpdateResult::Ok:
+            break;
+        case RemoteSensorRegistry::UpdateResult::Full:
+            sendError(507, "too many remote devices (max 8)");
+            return;
+        default:
+            sendError(400, "invalid payload");
+            return;
+    }
+
+    JsonDocument out;
+    out["ok"] = true;
+    out["device"] = device;
+    out["accepted"] = count;
+    String resp;
+    serializeJson(out, resp);
+    sendJson(resp);
+}
+
+// GET /api/v1/remote
+void HttpServer::handleApiRemoteGet() {
+    const uint32_t now = millis();
+    mRemote.purge(now);
+
+    JsonDocument doc;
+    JsonArray devices = doc["devices"].to<JsonArray>();
+    for (uint8_t i = 0; i < mRemote.deviceCount(); ++i) {
+        const RemoteSensorRegistry::Device* d = mRemote.deviceAt(i);
+        JsonObject o = devices.add<JsonObject>();
+        o["device"] = d->id;
+        o["status"] = toString(mRemote.statusOf(*d, now));
+        o["ageSeconds"] = mRemote.ageMs(*d, now) / 1000u;
+        o["intervalSeconds"] = d->intervalMs / 1000u;
+        o["updates"] = d->updates;
+        JsonArray sensors = o["sensors"].to<JsonArray>();
+        for (uint8_t r = 0; r < d->count; ++r) {
+            JsonObject s = sensors.add<JsonObject>();
+            s["name"] = d->readings[r].name;
+            s["value"] = round2(d->readings[r].value);
+            s["unit"] = d->readings[r].unit;
+        }
+    }
     String body;
     serializeJson(doc, body);
     sendJson(body);

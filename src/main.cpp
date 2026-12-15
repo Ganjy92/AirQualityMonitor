@@ -20,6 +20,7 @@
 #include "services/ApiLayer.h"
 #include "services/HistoryService.h"
 #include "services/LoggingService.h"
+#include "services/RemoteSensorRegistry.h"
 #include "services/TimeService.h"
 #include "web/HttpServer.h"
 
@@ -43,7 +44,9 @@ HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
 AirQualityService gAirQuality(gConfig.thresholds);
 ApiLayer gApi(gSensors, gAirQuality);
 WifiManager gWifi(gLog);
-HttpServer gHttp(80, gConfig, gApi, gHistory, gSensors, gWifi, gTime);
+// Values pushed by remote devices via POST /api/v1/remote.
+RemoteSensorRegistry gRemote(gConfig.staleAfterIntervals);
+HttpServer gHttp(80, gConfig, gApi, gHistory, gSensors, gRemote, gWifi, gTime);
 
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.

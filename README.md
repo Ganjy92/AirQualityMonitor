@@ -16,6 +16,7 @@ directly on the device.
 - **24 h history**: one averaged sample every 5 minutes (288 samples) in a ring buffer, with min/max/mean statistics.
 - **Web dashboard**: responsive (Bootstrap 5), dark/light theme, metric cards, history charts (Chart.js) with 1/6/12/24 h ranges, device diagnostics.
 - **REST API** (`/api/v1/*`) returning JSON.
+- **Remote sensors**: other devices on the local network can push their values with a generic JSON payload; they're shown on the dashboard next to the local sensors, marked as remote.
 - **Networking**: Wi-Fi station mode with auto-reconnect, a fallback access point when the network can't be reached, mDNS (`http://<hostname>.local`) and NTP time sync.
 - **Fully non-blocking main loop**.
 - **Pluggable sensors**: drivers implement a common `ISensor` interface, so adding hardware doesn't touch the application logic.
@@ -189,7 +190,7 @@ Indicators use one scale: **0 = good, 1 = attention, 2 = bad**.
 
 ## REST API
 
-All endpoints are `GET` and return JSON. Responses aren't cached (`Cache-Control: no-store`).
+All endpoints return JSON. All are `GET`, except `POST /api/v1/remote`. Responses aren't cached (`Cache-Control: no-store`).
 
 | Endpoint | Description |
 |---|---|
@@ -199,6 +200,8 @@ All endpoints are `GET` and return JSON. Responses aren't cached (`Cache-Control
 | `/api/v1/sensors` | Registered sensors: metrics, status, last error, interval, age of the last reading |
 | `/api/v1/status` | Device diagnostics: Wi-Fi, IP, RSSI, uptime, free heap, free storage, NTP sync, firmware version |
 | `/api/v1/config` | Device name, refresh/sampling intervals, history settings, thresholds |
+| `/api/v1/remote` | Latest values of all remote devices (see [Remote sensors](#remote-sensors)) |
+| `POST /api/v1/remote` | Push values from a remote device |
 
 Example: `GET /api/v1/current`
 
@@ -219,8 +222,71 @@ Example: `GET /api/v1/current`
 }
 ```
 
+`/api/v1/sensors` lists local and remote sensors together, each with `"remote": true` or `false`.
+
 Warning codes: `HIGH_HUMIDITY`, `LOW_HUMIDITY`, `TEMPERATURE`, `MOLD_RISK`, `VENTILATION`,
 `CONDENSATION`, `PM25`. Warning messages and the dashboard are in Italian.
+
+---
+
+## Remote sensors
+
+Any device on the local network (another ESP8266/ESP32, a Raspberry Pi, a script, …) can send its
+readings to AirMonitor. Remote values are **generic**: the dashboard shows them as they are, as cards
+next to the local sensors, with a dashed border and a **remoto · &lt;device&gt;** badge.
+They aren't used for the history, statistics, derived metrics or warnings.
+
+### Payload
+
+`POST /api/v1/remote` with `Content-Type: application/json`:
+
+```json
+{
+  "device": "balcone",
+  "interval": 60,
+  "sensors": [
+    { "name": "Temperatura", "value": 12.4, "unit": "°C" },
+    { "name": "Umidità",     "value": 81,   "unit": "%" },
+    { "name": "Luce",        "value": 3200, "unit": "lux" }
+  ]
+}
+```
+
+| Field | Required | Rules |
+|---|---|---|
+| `device` | yes | Unique id of the sending device: 1–23 chars, letters, digits, `.` `_` `-` |
+| `sensors` | yes | 1–8 items |
+| `sensors[].name` | yes | 1–23 bytes |
+| `sensors[].value` | yes | Number |
+| `sensors[].unit` | yes | 0–11 bytes, `""` for dimensionless values |
+| `interval` | no | Seconds between posts (default 60, range 1–3600) |
+
+- Each post **replaces** all the values of that device, so always send the complete set.
+- Values turn **stale** ("vecchio") after 3 × `interval` without posts.
+- A silent device is removed after max(1 h, 6 × `interval`), freeing its slot.
+- Up to **8 devices** at a time, the payload is at most 2 KB.
+
+Responses: `200 {"ok":true,"device":"balcone","accepted":3}`, or `400` (invalid payload, with an
+`error` message), `401` (wrong API key), `413` (too large), `507` (no free device slot).
+
+Example with `curl`:
+
+```bash
+curl -X POST http://airmonitor.local/api/v1/remote \
+  -H "Content-Type: application/json" \
+  -d '{"device":"balcone","interval":60,"sensors":[{"name":"Temperatura","value":12.4,"unit":"°C"}]}'
+```
+
+### Optional API key
+
+By default any device on the LAN can post. To require a key, add this to `include/Secrets.h`:
+
+```cpp
+#define AIRMONITOR_REMOTE_API_KEY "a-long-random-string"
+```
+
+Remote devices then send it in the `X-Api-Key` header. The traffic is plain HTTP, so the key only
+keeps out devices that don't know it: it isn't protected from someone sniffing the local network.
 
 ---
 
@@ -257,5 +323,6 @@ pio test -e native
 
 - Wi-Fi credentials live only in `include/Secrets.h`, which is git-ignored. Never commit it.
 - Change the fallback access point password before deploying.
-- The HTTP server has no authentication and uses plain HTTP. Use it only on trusted local networks.
+- The HTTP server has no authentication (except the optional key for remote posts) and uses plain HTTP. Use it only on trusted local networks.
+- Remote values are displayed as text only, never as HTML, so a misbehaving device can't inject code into the dashboard.
 - Credentials aren't persisted to flash by the Wi-Fi stack (`WiFi.persistent(false)`).

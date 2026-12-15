@@ -9,6 +9,7 @@ namespace airmonitor {
 
 class ApiLayer;
 class HistoryService;
+class RemoteSensorRegistry;
 class SensorManager;
 class TimeService;
 class WifiManager;
@@ -23,13 +24,16 @@ class WifiManager;
 //   GET /api/v1/sensors        -> registered sensors and their state
 //   GET /api/v1/status         -> device diagnostics
 //   GET /api/v1/config         -> public configuration
+//   POST /api/v1/remote        -> values pushed by a remote sensor device
+//   GET /api/v1/remote         -> latest values of all remote devices
 //
 // Uses the ESP8266 core's built-in ESP8266WebServer. Bound to the local
 // network only, no authentication: do not expose it to the Internet.
 class HttpServer {
   public:
     HttpServer(uint16_t port, const AppConfig& config, ApiLayer& api, HistoryService& history,
-               SensorManager& sensors, WifiManager& wifi, TimeService& time);
+               SensorManager& sensors, RemoteSensorRegistry& remote, WifiManager& wifi,
+               TimeService& time);
 
     void begin();
     void handleClient();
@@ -45,6 +49,9 @@ class HttpServer {
     void handleApiSensors();
     void handleApiStatus();
     void handleApiConfig();
+    void handleApiRemotePost();
+    void handleApiRemoteGet();
+    void sendError(int code, const char* message);
     void handleNotFound();
 
     uint32_t hoursArg();
@@ -55,6 +62,7 @@ class HttpServer {
     ApiLayer& mApi;
     HistoryService& mHistory;
     SensorManager& mSensors;
+    RemoteSensorRegistry& mRemote;
     WifiManager& mWifi;
     TimeService& mTime;
     bool mFsMounted = false;

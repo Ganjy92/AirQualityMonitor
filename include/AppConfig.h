@@ -25,6 +25,13 @@
 #include "Secrets.example.h"
 #endif
 
+// Optional key for POST /api/v1/remote. Define it in Secrets.h, e.g.
+//   #define AIRMONITOR_REMOTE_API_KEY "a-long-random-string"
+// Empty = no key required (any device on the local network can post).
+#ifndef AIRMONITOR_REMOTE_API_KEY
+#define AIRMONITOR_REMOTE_API_KEY ""
+#endif
+
 namespace airmonitor {
 
 // Centralized, tunable configuration.
@@ -40,6 +47,9 @@ struct AppConfig {
     // Wi-Fi (station mode). Fill in Secrets.h with real credentials.
     const char* ssid = secrets::kWifiSsid;
     const char* password = secrets::kWifiPassword;
+
+    // Remote sensors: required value of the X-Api-Key header ("" = none).
+    const char* remoteApiKey = AIRMONITOR_REMOTE_API_KEY;
 
     // Fallback access point, started when the station cannot connect.
     const char* apPassword = secrets::kApPassword; // >= 8 chars

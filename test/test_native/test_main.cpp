@@ -1,6 +1,8 @@
 // Host unit tests (pio test -e native). Pure logic only, no Arduino.
 
 #include <math.h>
+#include <stdio.h>
+#include <string.h>
 #include <unity.h>
 
 #include "AppConfig.h"
@@ -11,6 +13,7 @@
 #include "sensors/SensorManager.h"
 #include "services/AirQualityService.h"
 #include "services/HistoryService.h"
+#include "services/RemoteSensorRegistry.h"
 #include "services/TimeService.h"
 
 using namespace airmonitor;
@@ -235,6 +238,84 @@ void test_sensor_manager_and_air_quality() {
     TEST_ASSERT_TRUE(dn.condensationRisk.isInvalid());
 }
 
+// ---------------------------------------------------------------- remote
+
+static RemoteSensorRegistry::Reading reading(const char* name, float value, const char* unit) {
+    RemoteSensorRegistry::Reading r;
+    strncpy(r.name, name, sizeof(r.name) - 1);
+    r.name[sizeof(r.name) - 1] = '\0';
+    strncpy(r.unit, unit, sizeof(r.unit) - 1);
+    r.unit[sizeof(r.unit) - 1] = '\0';
+    r.value = value;
+    return r;
+}
+
+void test_remote_validation() {
+    TEST_ASSERT_TRUE(RemoteSensorRegistry::isValidId("balcone-1.esp_32"));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidId(""));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidId("con spazio"));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidId("<script>"));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidId("abcdefghijklmnopqrstuvwx")); // 24 chars
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidId(nullptr));
+
+    TEST_ASSERT_TRUE(RemoteSensorRegistry::isValidName("Temperatura esterna"));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidName(""));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidName("a\nb"));
+    TEST_ASSERT_TRUE(RemoteSensorRegistry::isValidUnit(""));
+    TEST_ASSERT_TRUE(RemoteSensorRegistry::isValidUnit("\xC2\xB0" "C")); // °C
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidUnit("unita-troppo-lunga"));
+    TEST_ASSERT_FALSE(RemoteSensorRegistry::isValidUnit(nullptr));
+}
+
+void test_remote_registry() {
+    RemoteSensorRegistry reg(3);
+    RemoteSensorRegistry::Reading r[2] = {reading("Temp", 12.5f, "C"), reading("Lux", 300.0f, "lux")};
+
+    TEST_ASSERT_TRUE(reg.update("balcone", r, 2, 10000, 0) == RemoteSensorRegistry::UpdateResult::Ok);
+    TEST_ASSERT_EQUAL_UINT8(1, reg.deviceCount());
+    const RemoteSensorRegistry::Device* d = reg.deviceAt(0);
+    TEST_ASSERT_NOT_NULL(d);
+    TEST_ASSERT_EQUAL_STRING("balcone", d->id);
+    TEST_ASSERT_EQUAL_UINT8(2, d->count);
+    TEST_ASSERT_EQUAL_FLOAT(300.0f, d->readings[1].value);
+
+    // Fresh, then stale after 3 intervals.
+    TEST_ASSERT_TRUE(reg.statusOf(*d, 30000) == MetricStatus::Valid);
+    TEST_ASSERT_TRUE(reg.statusOf(*d, 30001) == MetricStatus::Stale);
+
+    // A new post replaces the whole value set.
+    TEST_ASSERT_TRUE(reg.update("balcone", r, 1, 10000, 31000) == RemoteSensorRegistry::UpdateResult::Ok);
+    TEST_ASSERT_EQUAL_UINT8(1, reg.deviceCount());
+    TEST_ASSERT_EQUAL_UINT8(1, reg.deviceAt(0)->count);
+    TEST_ASSERT_EQUAL_UINT32(2, reg.deviceAt(0)->updates);
+
+    // Invalid inputs are rejected without side effects.
+    RemoteSensorRegistry::Reading bad = reading("x", NAN, "");
+    TEST_ASSERT_TRUE(reg.update("other", &bad, 1, 0, 0) == RemoteSensorRegistry::UpdateResult::Invalid);
+    TEST_ASSERT_TRUE(reg.update("bad id", r, 1, 0, 0) == RemoteSensorRegistry::UpdateResult::Invalid);
+    TEST_ASSERT_TRUE(reg.update("other", r, 0, 0, 0) == RemoteSensorRegistry::UpdateResult::Invalid);
+    TEST_ASSERT_EQUAL_UINT8(1, reg.deviceCount());
+
+    // Interval clamped and defaulted.
+    TEST_ASSERT_TRUE(reg.update("fast", r, 1, 1, 0) == RemoteSensorRegistry::UpdateResult::Ok);
+    TEST_ASSERT_EQUAL_UINT32(RemoteSensorRegistry::kMinIntervalMs, reg.deviceAt(1)->intervalMs);
+
+    // Full registry; a silent device expires and frees its slot.
+    char id[8];
+    for (uint8_t i = 0; i < RemoteSensorRegistry::kMaxDevices - 2; ++i) {
+        snprintf(id, sizeof(id), "dev%u", (unsigned)i);
+        TEST_ASSERT_TRUE(reg.update(id, r, 1, 0, 31000) == RemoteSensorRegistry::UpdateResult::Ok);
+    }
+    TEST_ASSERT_EQUAL_UINT8(RemoteSensorRegistry::kMaxDevices, reg.deviceCount());
+    TEST_ASSERT_TRUE(reg.update("late", r, 1, 0, 32000) == RemoteSensorRegistry::UpdateResult::Full);
+
+    // "fast" (posted at t=0) expires after 1 h; the others were posted at
+    // t=31000, so they are still kept.
+    const uint32_t later = RemoteSensorRegistry::kMinExpireMs + 1000;
+    TEST_ASSERT_TRUE(reg.update("late", r, 1, 0, later) == RemoteSensorRegistry::UpdateResult::Ok);
+    TEST_ASSERT_EQUAL_UINT8(RemoteSensorRegistry::kMaxDevices, reg.deviceCount());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dew_point);
@@ -248,5 +329,7 @@ int main(int, char**) {
     RUN_TEST(test_history_aggregation);
     RUN_TEST(test_millis_rollover);
     RUN_TEST(test_sensor_manager_and_air_quality);
+    RUN_TEST(test_remote_validation);
+    RUN_TEST(test_remote_registry);
     return UNITY_END();
 }

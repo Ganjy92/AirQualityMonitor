@@ -10,6 +10,10 @@
 // Secrets.h is excluded from version control (see .gitignore).
 // Do NOT commit Secrets.h. Commit Secrets.example.h only.
 
+// Optional: key required by POST /api/v1/remote in the X-Api-Key header.
+// Leave it commented out to accept posts from any device on the LAN.
+// #define AIRMONITOR_REMOTE_API_KEY "change-me-to-a-long-random-string"
+
 namespace airmonitor {
 namespace secrets {
 
