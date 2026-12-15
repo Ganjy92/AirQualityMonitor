@@ -2,6 +2,8 @@
 
 namespace airmonitor {
 
+using namespace domain::business;
+
 static constexpr uint8_t ENS160_PART_ID = 0x00; // reads 0x0160
 static constexpr uint16_t ENS160_PART_ID_VALUE = 0x0160;
 

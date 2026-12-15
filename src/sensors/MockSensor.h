@@ -22,8 +22,8 @@ class MockSensor : public ISensor {
     bool initialize() override;
     bool readOnce() override;
     const char* metrics() const override { return mMetrics; }
-    void contribute(Measurements& out, MetricStatus status) const override;
-    MetricStatus status() const override { return mStatus; }
+    void contribute(domain::business::Measurements& out, domain::business::MetricStatus status) const override;
+    domain::business::MetricStatus status() const override { return mStatus; }
     const char* lastError() const override { return mLastError; }
     uint32_t interval() const override { return mInterval; }
     bool isSimulated() const override { return true; }
@@ -36,7 +36,7 @@ class MockSensor : public ISensor {
     uint16_t mMask;
     uint32_t mInterval;
     bool mInitialized;
-    MetricStatus mStatus;
+    domain::business::MetricStatus mStatus;
     const char* mLastError;
 
     float mTemperatureBase;
@@ -44,7 +44,7 @@ class MockSensor : public ISensor {
     float mPressureBase;
 
     float mPhase;
-    float mValues[kMetricCount];
+    float mValues[domain::business::kMetricCount];
     uint32_t mReadCount;
 };
 

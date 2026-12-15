@@ -2,9 +2,9 @@
 
 #include <stdint.h>
 
-#include "MetricValue.h"
+#include "domain/business/MetricValue.h"
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // RemoteSensorRegistry: latest values pushed by remote devices on the local
 // network (POST /api/v1/remote).
@@ -83,4 +83,4 @@ class RemoteSensorRegistry {
     uint8_t mStaleAfterIntervals;
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

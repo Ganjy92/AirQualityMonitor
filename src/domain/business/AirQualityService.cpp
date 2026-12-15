@@ -2,7 +2,7 @@
 
 #include <math.h>
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 AirQualityService::AirQualityService(const AppConfig::Thresholds& thresholds)
     : mTh(thresholds), mHumid(false), mHumidSinceMs(0), mHoursAbove(0.0f) {}
@@ -121,4 +121,4 @@ uint8_t AirQualityService::warnings(const Measurements& in, const DerivedMetrics
     return n;
 }
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

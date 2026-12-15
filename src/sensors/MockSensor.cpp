@@ -4,6 +4,8 @@
 
 namespace airmonitor {
 
+using namespace domain::business;
+
 MockSensor::MockSensor(const char* name, const char* metrics, uint32_t intervalMs,
                        float temperatureBase, float humidityBase, float pressureBase)
     : mName(name),

@@ -1,0 +1,50 @@
+#pragma once
+
+#include <stdint.h>
+
+// domain::services: the API contract (DTOs).
+//
+// Plain structs, without dependencies on the business models or on the JSON
+// library: they describe *what* each API exchanges. The server turns them into
+// JSON, the business layer fills them in.
+//
+// Strings are `const char*` that point to data owned by the business layer:
+// they are valid only for the duration of the call that produced the DTO.
+
+namespace airmonitor::domain::services {
+
+// Status of a value: "valid", "stale" or "invalid".
+using StatusText = const char*;
+
+// A single metric (raw or derived). GET /api/v1/current
+struct MetricDto {
+    const char* key = "";
+    bool hasValue = false; // false -> value is null in the API
+    float value = 0.0f;
+    const char* unit = "";
+    StatusText status = "invalid";
+};
+
+// An environmental warning.
+struct WarningDto {
+    const char* code = "";
+    const char* severity = "info"; // "info", "warning", "error"
+    const char* message = "";
+};
+
+// GET /api/v1/current
+struct CurrentDto {
+    static constexpr uint8_t kMaxMetrics = 16;
+    static constexpr uint8_t kMaxWarnings = 8;
+
+    uint32_t timestamp = 0; // Unix time (seconds)
+    bool simulated = false;
+
+    MetricDto metrics[kMaxMetrics];
+    uint8_t metricCount = 0;
+
+    WarningDto warnings[kMaxWarnings];
+    uint8_t warningCount = 0;
+};
+
+} // namespace airmonitor::domain::services

@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // Severity used by warnings and by the diagnostics API.
 enum class Severity : uint8_t {
@@ -26,4 +26,4 @@ struct Warning {
     const char* message = "";
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

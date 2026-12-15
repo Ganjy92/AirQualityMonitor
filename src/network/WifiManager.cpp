@@ -1,7 +1,7 @@
 #include "WifiManager.h"
 
 #include "AppConfig.h" // defines USE_MDNS if not set by build flags
-#include "services/LoggingService.h"
+#include "platform/LoggingService.h"
 
 #include <ESP8266WiFi.h>
 #if USE_MDNS

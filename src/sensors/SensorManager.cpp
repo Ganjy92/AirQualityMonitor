@@ -2,6 +2,8 @@
 
 namespace airmonitor {
 
+using namespace domain::business;
+
 SensorManager::SensorManager(uint32_t defaultIntervalMs, uint8_t staleAfterIntervals)
     : mCount(0),
       mProvidedMask(0),

@@ -1,5 +1,11 @@
 // AirMonitor - ESP8266 (ESP-12E) environmental monitoring station.
 //
+// Layers:
+//   domain::services  API DTOs (the contract)
+//   domain::business  IBusiness + business logic and models
+//   server            HTTP transport, calls IBusiness
+//   sensors, network, platform: infrastructure
+//
 // Main loop (fully non-blocking):
 //   1. poll sensors at their own interval
 //   2. rebuild the API snapshot (raw + derived + warnings)
@@ -10,21 +16,24 @@
 #include <LittleFS.h>
 #include <time.h>
 #include <Wire.h>
+#include "AppConfig.h"
+#include "domain/business/AirQualityService.h"
+#include "domain/business/Business.h"
+#include "domain/business/HistoryService.h"
+#include "domain/business/RemoteSensorRegistry.h"
+#include "domain/business/SnapshotService.h"
+#include "network/WifiManager.h"
+#include "platform/EspPlatform.h"
+#include "platform/LoggingService.h"
+#include "platform/TimeService.h"
 #include "sensors/Bme280.h"
 #include "sensors/Ens160.h"
-#include "AppConfig.h"
-#include "network/WifiManager.h"
 #include "sensors/MockSensor.h"
 #include "sensors/SensorManager.h"
-#include "services/AirQualityService.h"
-#include "services/ApiLayer.h"
-#include "services/HistoryService.h"
-#include "services/LoggingService.h"
-#include "services/RemoteSensorRegistry.h"
-#include "services/TimeService.h"
-#include "web/HttpServer.h"
+#include "server/HttpServer.h"
 
 using namespace airmonitor;
+using namespace airmonitor::domain::business;
 
 namespace {
 
@@ -40,13 +49,20 @@ Bme280 gBme;
 // Sensore gas (TVOC, eCO2), compensato con i valori del BME280.
 Ens160 gEnvSensor;
 
+// Business layer.
 HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
 AirQualityService gAirQuality(gConfig.thresholds);
-ApiLayer gApi(gSensors, gAirQuality);
-WifiManager gWifi(gLog);
+SnapshotService gSnapshot(gSensors, gAirQuality);
 // Values pushed by remote devices via POST /api/v1/remote.
 RemoteSensorRegistry gRemote(gConfig.staleAfterIntervals);
-HttpServer gHttp(80, gConfig, gApi, gHistory, gSensors, gRemote, gWifi, gTime);
+
+// Infrastructure.
+WifiManager gWifi(gLog);
+EspPlatform gPlatform(gTime, gWifi);
+
+// IBusiness implementation, exposed by the HTTP server.
+Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gPlatform);
+server::HttpServer gHttp(80, gConfig, gBusiness);
 
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.
@@ -139,6 +155,7 @@ void setup() {
         gLog.error("LittleFS non montato: dashboard non disponibile");
     }
     gHttp.setFsMounted(fsOk);
+    gPlatform.setFsMounted(fsOk);
 
     // Sensors.
     gSensors.setErrorCallback(onSensorError);
@@ -191,9 +208,9 @@ void loop() {
     const uint8_t fresh = gSensors.poll(now);
     if (fresh > 0 || (uint32_t)(now - gLastSnapshotMs) >= gConfig.snapshotIntervalMs) {
         gLastSnapshotMs = now;
-        gApi.update(now);
+        gSnapshot.update(now);
         if (fresh > 0) {
-            gHistory.accumulate(gApi.current().raw);
+            gHistory.accumulate(gSnapshot.current().raw);
         }
     }
 

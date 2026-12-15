@@ -6,17 +6,23 @@
 #include <unity.h>
 
 #include "AppConfig.h"
-#include "DerivedMetrics.h"
-#include "Measurements.h"
-#include "MetricValue.h"
+#include "domain/business/AirQualityService.h"
+#include "domain/business/Business.h"
+#include "domain/business/DerivedMetrics.h"
+#include "domain/business/HistoryService.h"
+#include "domain/business/Measurements.h"
+#include "domain/business/MetricValue.h"
+#include "domain/business/RemoteSensorRegistry.h"
+#include "domain/business/SnapshotService.h"
+#include "platform/TimeService.h"
 #include "sensors/MockSensor.h"
 #include "sensors/SensorManager.h"
-#include "services/AirQualityService.h"
-#include "services/HistoryService.h"
-#include "services/RemoteSensorRegistry.h"
-#include "services/TimeService.h"
+#include "server/JsonMapper.h"
 
 using namespace airmonitor;
+using namespace airmonitor::domain::business;
+namespace dto = airmonitor::domain::services;
+namespace json = airmonitor::server::json;
 
 void setUp() {}
 void tearDown() {}
@@ -316,6 +322,275 @@ void test_remote_registry() {
     TEST_ASSERT_EQUAL_UINT8(RemoteSensorRegistry::kMaxDevices, reg.deviceCount());
 }
 
+// ---------------------------------------------------------------- business
+
+// IPlatform fake: controllable clock, fixed system values.
+class FakePlatform : public IPlatform {
+  public:
+    uint32_t now = 0;
+    uint32_t nowMs() const override { return now; }
+    uint32_t unixTime() const override { return 1800000000u; }
+    bool timeSynced() const override { return true; }
+    uint32_t uptimeSeconds() const override { return now / 1000u; }
+    uint32_t freeHeap() const override { return 20000; }
+    uint8_t heapFragmentation() const override { return 5; }
+    void resetReason(char* buf, size_t size) const override { snprintf(buf, size, "Power On"); }
+    uint32_t freeStorage() const override { return 1000; }
+    NetworkInfo network() const override {
+        NetworkInfo n;
+        n.connected = true;
+        snprintf(n.ip, sizeof(n.ip), "10.0.0.2");
+        return n;
+    }
+};
+
+// Everything Business needs, wired as in main.cpp.
+struct BusinessFixture {
+    AppConfig config;
+    SensorManager sensors{5000, 3};
+    MockSensor mock{"mock", "temperature,humidity", 1000};
+    HistoryService history{288};
+    AirQualityService airQuality{config.thresholds};
+    SnapshotService snapshot{sensors, airQuality};
+    RemoteSensorRegistry remote{3};
+    FakePlatform platform;
+    Business business{config, sensors, snapshot, history, remote, platform};
+
+    BusinessFixture() {
+        mock.initialize();
+        sensors.add(&mock);
+        sensors.poll(0);
+        snapshot.update(0);
+    }
+};
+
+static dto::RemotePostRequestDto validRequest() {
+    dto::RemotePostRequestDto r;
+    r.device = "balcone";
+    r.sensorsIsArray = true;
+    r.sensorsInPayload = 1;
+    r.count = 1;
+    r.sensors[0].name = "Temperatura";
+    r.sensors[0].unit = "C";
+    r.sensors[0].hasValue = true;
+    r.sensors[0].value = 12.5f;
+    return r;
+}
+
+void test_business_post_remote_validation() {
+    BusinessFixture f;
+
+    dto::RemotePostResultDto ok = f.business.postRemote(validRequest());
+    TEST_ASSERT_TRUE(ok.status == dto::RemotePostStatus::Ok);
+    TEST_ASSERT_EQUAL_STRING("balcone", ok.device);
+    TEST_ASSERT_EQUAL_UINT8(1, ok.accepted);
+
+    dto::RemotePostRequestDto r = validRequest();
+    r.device = "bad id!";
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.device = nullptr;
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.hasInterval = true;
+    r.intervalIsNumber = true;
+    r.intervalSeconds = -5.0f;
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.hasInterval = true;
+    r.intervalIsNumber = false; // e.g. "interval": "60"
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.sensorsIsArray = false;
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.sensorsInPayload = 9; // more than 8 items in the payload
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.sensors[0].unit = nullptr; // unit missing
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.sensors[0].hasValue = false; // value missing or not a number
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = validRequest();
+    r.sensors[0].name = "nome-decisamente-troppo-lungo";
+    dto::RemotePostResultDto bad = f.business.postRemote(r);
+    TEST_ASSERT_TRUE(bad.status == dto::RemotePostStatus::Invalid);
+    TEST_ASSERT_TRUE(strlen(bad.error) > 0);
+
+    // Huge interval: clamped, no overflow.
+    r = validRequest();
+    r.hasInterval = true;
+    r.intervalIsNumber = true;
+    r.intervalSeconds = 1e9f;
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Ok);
+    TEST_ASSERT_EQUAL_UINT32(RemoteSensorRegistry::kMaxIntervalMs, f.remote.deviceAt(0)->intervalMs);
+
+    // Registry full -> Full.
+    char ids[RemoteSensorRegistry::kMaxDevices][8];
+    for (uint8_t i = 0; i < RemoteSensorRegistry::kMaxDevices - 1; ++i) {
+        snprintf(ids[i], sizeof(ids[i]), "dev%u", (unsigned)i);
+        r = validRequest();
+        r.device = ids[i];
+        TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Ok);
+    }
+    r = validRequest();
+    r.device = "onemore";
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Full);
+}
+
+void test_business_queries() {
+    BusinessFixture f;
+    f.business.postRemote(validRequest());
+
+    // Local sensors first, then remote devices flagged as remote.
+    uint8_t local = 0, remote = 0;
+    f.business.getSensors([&](const dto::SensorDto& s) {
+        if (s.remote) {
+            ++remote;
+            TEST_ASSERT_EQUAL_STRING("balcone", s.name);
+            TEST_ASSERT_EQUAL_STRING("Temperatura", s.metrics);
+        } else {
+            ++local;
+            TEST_ASSERT_EQUAL_UINT8(0, remote);
+        }
+    });
+    TEST_ASSERT_EQUAL_UINT8(1, local);
+    TEST_ASSERT_EQUAL_UINT8(1, remote);
+
+    uint8_t devices = 0;
+    f.business.getRemote([&](const dto::RemoteDeviceDto& d) {
+        ++devices;
+        TEST_ASSERT_EQUAL_STRING("valid", d.status);
+        TEST_ASSERT_EQUAL_UINT8(1, d.count);
+        TEST_ASSERT_EQUAL_FLOAT(12.5f, d.sensors[0].value);
+    });
+    TEST_ASSERT_EQUAL_UINT8(1, devices);
+
+    // Current: the mock provides temperature + humidity, plus 6 derived.
+    dto::CurrentDto cur = f.business.getCurrent();
+    TEST_ASSERT_EQUAL_UINT8(2 + 6, cur.metricCount);
+    TEST_ASSERT_EQUAL_STRING("temperature", cur.metrics[0].key);
+    TEST_ASSERT_TRUE(cur.simulated);
+
+    dto::StatusDto st = f.business.getStatus();
+    TEST_ASSERT_EQUAL_STRING("10.0.0.2", st.ip);
+    TEST_ASSERT_EQUAL_UINT8(1, st.remoteDeviceCount);
+    TEST_ASSERT_EQUAL_STRING("Power On", st.resetReason);
+
+    // Hours: 0 or out of range -> configured history length.
+    TEST_ASSERT_EQUAL_UINT32(f.config.historyHours, f.business.getStatistics(0).hours);
+    TEST_ASSERT_EQUAL_UINT32(f.config.historyHours, f.business.getStatistics(1000).hours);
+    TEST_ASSERT_EQUAL_UINT32(6, f.business.getStatistics(6).hours);
+}
+
+// Collects what the business pushes to an IHistoryWriter.
+class RecordingHistoryWriter : public dto::IHistoryWriter {
+  public:
+    dto::HistoryInfoDto info;
+    int samples = 0;
+    bool began = false, ended = false;
+    void begin(const dto::HistoryInfoDto& i) override { info = i; began = true; }
+    void sample(const dto::HistorySampleDto&) override { ++samples; }
+    void end() override { ended = true; }
+};
+
+void test_business_history() {
+    BusinessFixture f;
+    f.history.accumulate(f.snapshot.current().raw);
+    f.history.commit(1000);
+    f.history.accumulate(f.snapshot.current().raw);
+    f.history.commit(1300);
+
+    RecordingHistoryWriter w;
+    f.business.getHistory(0, w);
+    TEST_ASSERT_TRUE(w.began && w.ended);
+    TEST_ASSERT_EQUAL_UINT32(f.config.historyHours, w.info.hours);
+    TEST_ASSERT_EQUAL_UINT32(f.config.historyResolutionMinutes, w.info.resolutionMinutes);
+    TEST_ASSERT_EQUAL_INT(2, w.samples);
+}
+
+// ---------------------------------------------------------------- JSON mapper
+
+void test_json_read_remote_post() {
+    JsonDocument doc;
+    dto::RemotePostRequestDto r;
+    const char* error = "";
+
+    const char* ok = "{\"device\":\"balcone\",\"interval\":30,"
+                     "\"sensors\":[{\"name\":\"Luce\",\"value\":320,\"unit\":\"lux\"}]}";
+    TEST_ASSERT_TRUE(json::readRemotePost(ok, strlen(ok), doc, r, error));
+    TEST_ASSERT_EQUAL_STRING("balcone", r.device);
+    TEST_ASSERT_TRUE(r.hasInterval && r.intervalIsNumber);
+    TEST_ASSERT_EQUAL_FLOAT(30.0f, r.intervalSeconds);
+    TEST_ASSERT_TRUE(r.sensorsIsArray);
+    TEST_ASSERT_EQUAL_UINT8(1, r.count);
+    TEST_ASSERT_EQUAL_STRING("lux", r.sensors[0].unit);
+    TEST_ASSERT_TRUE(r.sensors[0].hasValue);
+    TEST_ASSERT_EQUAL_FLOAT(320.0f, r.sensors[0].value);
+
+    const char* broken = "{\"device\":";
+    TEST_ASSERT_FALSE(json::readRemotePost(broken, strlen(broken), doc, r, error));
+
+    const char* array = "[1,2,3]";
+    TEST_ASSERT_FALSE(json::readRemotePost(array, strlen(array), doc, r, error));
+
+    // Wrong types are reported to the business layer, not rejected here.
+    const char* types = "{\"device\":5,\"interval\":\"60\",\"sensors\":[{\"name\":\"x\",\"value\":\"1\"}]}";
+    TEST_ASSERT_TRUE(json::readRemotePost(types, strlen(types), doc, r, error));
+    TEST_ASSERT_NULL(r.device);
+    TEST_ASSERT_TRUE(r.hasInterval);
+    TEST_ASSERT_FALSE(r.intervalIsNumber);
+    TEST_ASSERT_FALSE(r.sensors[0].hasValue);
+    TEST_ASSERT_NULL(r.sensors[0].unit);
+}
+
+void test_json_write() {
+    dto::CurrentDto cur;
+    cur.timestamp = 42;
+    cur.metricCount = 2;
+    cur.metrics[0].key = "temperature";
+    cur.metrics[0].hasValue = true;
+    cur.metrics[0].value = 21.456f;
+    cur.metrics[0].unit = "C";
+    cur.metrics[0].status = "valid";
+    cur.metrics[1].key = "ventilation";
+    cur.metrics[1].hasValue = false;
+
+    JsonDocument doc;
+    json::write(cur, doc);
+    TEST_ASSERT_EQUAL_UINT32(42, doc["timestamp"].as<uint32_t>());
+    TEST_ASSERT_EQUAL_FLOAT(21.46f, doc["metrics"]["temperature"]["value"].as<float>()); // rounded
+    TEST_ASSERT_TRUE(doc["metrics"]["ventilation"]["value"].isNull());
+    TEST_ASSERT_EQUAL_STRING("invalid", doc["metrics"]["ventilation"]["status"].as<const char*>());
+
+    dto::RemotePostResultDto res;
+    res.status = dto::RemotePostStatus::Invalid;
+    res.error = "boom";
+    JsonDocument err;
+    json::write(res, err);
+    TEST_ASSERT_EQUAL_STRING("boom", err["error"].as<const char*>());
+
+    dto::HistorySampleDto s;
+    s.timestamp = 7;
+    s.count = 1;
+    s.values[0].key = "humidity";
+    s.values[0].value = 50.0f;
+    char buf[64];
+    const size_t n = json::writeHistorySample(s, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_EQUAL_STRING("{\"timestamp\":7,\"humidity\":50}", buf);
+    TEST_ASSERT_EQUAL_UINT32(0, json::writeHistorySample(s, buf, 8)); // too small
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dew_point);
@@ -331,5 +606,10 @@ int main(int, char**) {
     RUN_TEST(test_sensor_manager_and_air_quality);
     RUN_TEST(test_remote_validation);
     RUN_TEST(test_remote_registry);
+    RUN_TEST(test_business_post_remote_validation);
+    RUN_TEST(test_business_queries);
+    RUN_TEST(test_business_history);
+    RUN_TEST(test_json_read_remote_post);
+    RUN_TEST(test_json_write);
     return UNITY_END();
 }

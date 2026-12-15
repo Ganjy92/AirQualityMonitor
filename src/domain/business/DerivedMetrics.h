@@ -2,9 +2,9 @@
 
 #include <math.h>
 
-#include "MetricValue.h"
+#include "domain/business/MetricValue.h"
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // Derived metrics produced from raw sensor measurements.
 //
@@ -76,4 +76,4 @@ inline int condensationRisk(float dewPointC, float surfaceTempC, float margin) {
 }
 
 } // namespace metrics
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

@@ -65,20 +65,40 @@ The BME280 is read before the ENS160 in every cycle, so the compensation always 
 ## Project structure
 
 ```
-include/            Shared headers: configuration, metric model, derived-metric formulas
-  AppConfig.h         All tunable parameters (intervals, history, thresholds)
-  Secrets.example.h   Template for the Wi-Fi credentials (copy to Secrets.h)
-  ISensor.h           Sensor driver interface
+include/              Shared headers
+  AppConfig.h           All tunable parameters (intervals, history, thresholds)
+  Secrets.example.h     Template for the Wi-Fi credentials (copy to Secrets.h)
+  ISensor.h             Sensor driver interface
 src/
-  main.cpp            Setup and non-blocking main loop
-  sensors/            BME280/BMP280 and ENS160+AHT21 drivers, mock sensor, SensorManager
-  services/           Air quality, history/statistics, API snapshot, logging, time
-  network/            Wi-Fi, fallback access point, mDNS
-  web/                HTTP server and REST API
-data/               Web dashboard (uploaded to LittleFS)
-test/test_native/   Unity unit tests run on the host
-platformio.ini      Build environments (esp12e, native)
+  main.cpp              Wiring of the layers and non-blocking main loop
+  domain/
+    services/           API contract: the DTOs exchanged by each endpoint
+    business/           IBusiness (one method per API) and its implementation,
+                        business models (metrics, snapshot, warnings) and logic
+                        (air quality, history/statistics, remote sensor registry)
+  server/               HTTP transport (HttpServer) and JSON <-> DTO mapping (JsonMapper)
+  sensors/              BME280/BMP280 and ENS160+AHT21 drivers, mock sensor, SensorManager
+  network/              Wi-Fi, fallback access point, mDNS
+  platform/             ESP8266 implementation of IPlatform, logging, uptime
+data/                 Web dashboard (uploaded to LittleFS)
+test/test_native/     Unity unit tests run on the host
+platformio.ini        Build environments (esp12e, native)
 ```
+
+### Layers
+
+| Layer (namespace) | Responsibility | Depends on |
+|---|---|---|
+| `domain::services` | DTOs: what each API receives and returns | nothing |
+| `domain::business` | `IBusiness` (one method per endpoint), `Business`, business models and logic | `domain::services`, `IPlatform` |
+| `server` | Routing, query/body/headers, API key, status codes, JSON ⇄ DTO | `IBusiness`, DTOs, ArduinoJson |
+| `sensors`, `network`, `platform` | Hardware and OS | business models |
+
+The business layer has no Arduino or HTTP dependency: the hardware data (clock, heap, Wi-Fi)
+comes through the `IPlatform` interface, so `Business` and `JsonMapper` are unit tested on the host.
+
+To add an API: add its DTO in `domain/services`, a method in `IBusiness` and `Business`,
+the JSON mapping in `JsonMapper` and the route in `HttpServer::begin()`.
 
 ---
 

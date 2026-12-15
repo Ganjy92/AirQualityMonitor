@@ -3,7 +3,7 @@
 #include <stdint.h>
 
 #include "ISensor.h"
-#include "Measurements.h"
+#include "domain/business/Measurements.h"
 
 namespace airmonitor {
 
@@ -40,7 +40,7 @@ class SensorManager {
     uint8_t poll(uint32_t nowMs);
 
     // Merge the latest readings of all sensors into `out` (reset first).
-    void collect(Measurements& out, uint32_t nowMs) const;
+    void collect(domain::business::Measurements& out, uint32_t nowMs) const;
 
     // Bitmask of the metrics provided by the registered sensors.
     uint16_t providedMask() const { return mProvidedMask; }

@@ -26,8 +26,8 @@ class Bme280 : public ISensor, public IEnvironmentSource {
     bool initialize() override;
     bool readOnce() override;
     const char* metrics() const override;
-    void contribute(Measurements& out, MetricStatus status) const override;
-    MetricStatus status() const override { return mStatus; }
+    void contribute(domain::business::Measurements& out, domain::business::MetricStatus status) const override;
+    domain::business::MetricStatus status() const override { return mStatus; }
     const char* lastError() const override { return mError; }
     uint32_t interval() const override { return 5000; }
 
@@ -78,7 +78,7 @@ class Bme280 : public ISensor, public IEnvironmentSource {
     bool mHasReading = false;
     uint32_t mLastReadMs = 0;
 
-    MetricStatus mStatus = MetricStatus::Invalid;
+    domain::business::MetricStatus mStatus = domain::business::MetricStatus::Invalid;
     const char* mError = "";
 
     // Diagnostics of the last I2C transaction.

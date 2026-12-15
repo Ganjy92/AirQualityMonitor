@@ -2,7 +2,7 @@
 
 #include <stdint.h>
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // Quality / validity of a measurement.
 enum class MetricStatus : uint8_t {
@@ -47,4 +47,4 @@ struct MetricValue {
     }
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

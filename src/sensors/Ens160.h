@@ -34,10 +34,10 @@ public:
     const char* metrics() const override;
 
     void contribute(
-        Measurements& out,
-        MetricStatus status) const override;
+        domain::business::Measurements& out,
+        domain::business::MetricStatus status) const override;
 
-    MetricStatus status() const override;
+    domain::business::MetricStatus status() const override;
     const char* lastError() const override;
 
     uint32_t interval() const override;
@@ -74,7 +74,7 @@ private:
 
     const char* _compSource = "none";
 
-    MetricStatus _status = MetricStatus::Invalid;
+    domain::business::MetricStatus _status = domain::business::MetricStatus::Invalid;
     const char* _error = "";
 };
 

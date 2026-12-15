@@ -2,8 +2,8 @@
 
 #include <stdint.h>
 
-#include "Measurements.h"
-#include "MetricValue.h"
+#include "domain/business/Measurements.h"
+#include "domain/business/MetricValue.h"
 
 namespace airmonitor {
 
@@ -33,10 +33,10 @@ class ISensor {
 
     // Write the last valid reading into `out`, tagging each value with
     // `status` (Valid or Stale, decided by the SensorManager).
-    virtual void contribute(Measurements& out, MetricStatus status) const = 0;
+    virtual void contribute(domain::business::Measurements& out, domain::business::MetricStatus status) const = 0;
 
     // Current operational state.
-    virtual MetricStatus status() const = 0;
+    virtual domain::business::MetricStatus status() const = 0;
 
     // The most recent error message, or "" if none.
     virtual const char* lastError() const = 0;

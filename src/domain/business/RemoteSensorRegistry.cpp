@@ -3,7 +3,7 @@
 #include <math.h>
 #include <string.h>
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 namespace {
 
@@ -141,4 +141,4 @@ MetricStatus RemoteSensorRegistry::statusOf(const Device& d, uint32_t nowMs) con
     return ageMs(d, nowMs) > staleWindowMs(d) ? MetricStatus::Stale : MetricStatus::Valid;
 }
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

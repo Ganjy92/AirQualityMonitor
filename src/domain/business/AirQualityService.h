@@ -3,11 +3,11 @@
 #include <stdint.h>
 
 #include "AppConfig.h"
-#include "DerivedMetrics.h"
-#include "LogEntry.h"
-#include "Measurements.h"
+#include "domain/business/DerivedMetrics.h"
+#include "domain/business/Warning.h"
+#include "domain/business/Measurements.h"
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // AirQualityService: computes derived environmental metrics from raw sensor
 // measurements and produces human-readable warnings.
@@ -35,4 +35,4 @@ class AirQualityService {
     float mHoursAbove;
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

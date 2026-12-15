@@ -2,9 +2,9 @@
 
 #include <stdint.h>
 
-#include "Measurements.h"
+#include "domain/business/Measurements.h"
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // A single stored sample: one value per metric plus a validity bitmask.
 //
@@ -88,4 +88,4 @@ class HistoryService {
     uint16_t mSumCount[kMetricCount];
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

@@ -3,9 +3,9 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "MetricValue.h"
+#include "domain/business/MetricValue.h"
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 // Identifiers of the raw metrics. The order is also the storage order used by
 // the history ring buffer, so append new metrics before kMetricCount.
@@ -97,4 +97,4 @@ struct Measurements {
     const MetricValue& operator[](uint8_t id) const { return values[id]; }
 };
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business

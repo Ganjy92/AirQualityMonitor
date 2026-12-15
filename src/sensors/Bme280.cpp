@@ -8,6 +8,8 @@
 
 namespace airmonitor {
 
+using namespace domain::business;
+
 namespace {
 
 constexpr uint8_t kAddresses[] = {0x76, 0x77};

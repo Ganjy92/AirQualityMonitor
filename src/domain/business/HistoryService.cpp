@@ -2,7 +2,7 @@
 
 #include <float.h>
 
-namespace airmonitor {
+namespace airmonitor::domain::business {
 
 HistoryService::HistoryService(uint32_t capacity)
     : mCapacity((uint16_t)(capacity == 0 ? 1 : (capacity > kMaxCapacity ? kMaxCapacity : capacity))),
@@ -118,4 +118,4 @@ bool HistoryService::commit(uint32_t timestamp) {
     return true;
 }
 
-} // namespace airmonitor
+} // namespace airmonitor::domain::business
