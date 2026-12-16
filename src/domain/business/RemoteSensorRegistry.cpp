@@ -85,7 +85,8 @@ RemoteSensorRegistry::UpdateResult RemoteSensorRegistry::update(const char* id, 
         return UpdateResult::Invalid;
     }
     for (uint8_t i = 0; i < count; ++i) {
-        if (!isValidName(readings[i].name) || !isValidUnit(readings[i].unit) || !isfinite(readings[i].value)) {
+        if (!isValidName(readings[i].name) || !isValidUnit(readings[i].unit) || !isfinite(readings[i].value) ||
+            readings[i].tag > kNoTag) {
             return UpdateResult::Invalid;
         }
     }
@@ -118,6 +119,7 @@ RemoteSensorRegistry::UpdateResult RemoteSensorRegistry::update(const char* id, 
         copyString(d.readings[i].name, readings[i].name, kNameLen);
         copyString(d.readings[i].unit, readings[i].unit, kUnitLen);
         d.readings[i].value = readings[i].value;
+        d.readings[i].tag = readings[i].tag;
     }
     d.lastUpdateMs = nowMs;
     ++d.updates;
