@@ -17,19 +17,21 @@ namespace airmonitor::provisioning {
 // web server cannot reach them. They are removed only by clear() (the reset
 // button) or by a full flash erase.
 //
-// Layout at offset 0:  magic (4) | JSON length (2) | reserved (2) | CRC32 (4) | JSON
+// Its region of the sector is in platform/EepromLayout.h (shared with the
+// promoted remote sensors, which a clear() leaves untouched).
+// Layout of the region:  magic (4) | JSON length (2) | reserved (2) | CRC32 (4) | JSON
 // A missing magic, a wrong length or CRC, or invalid content reads as
 // "no credentials" (the device then starts the setup page).
 class CredentialStore {
   public:
-    static constexpr size_t kSize = 1024; // bytes of EEPROM used
+    static constexpr size_t kSize = 1024; // bytes of the region (= eeprom::kCredentialsSize)
 
     explicit CredentialStore(LoggingService& log) : mLog(log) {}
 
     bool load(Credentials& out);
     bool save(const Credentials& in);
 
-    // Wipes the whole area (the password is not left in flash).
+    // Wipes the whole credentials region (the password is not left in flash).
     bool clear();
 
   private:

@@ -3,6 +3,7 @@
 #include <EEPROM.h>
 #include <string.h>
 
+#include "platform/EepromLayout.h"
 #include "platform/LoggingService.h"
 #include "provisioning/CredentialsJson.h"
 
@@ -13,6 +14,14 @@ namespace {
 constexpr uint32_t kMagic = 0x31434D41; // "AMC1" little-endian
 constexpr size_t kHeaderSize = 12;
 constexpr size_t kMaxJson = CredentialStore::kSize - kHeaderSize;
+static_assert(CredentialStore::kSize == platform::eeprom::kCredentialsSize, "see EepromLayout.h");
+
+// Start of the credentials region in the EEPROM copy in RAM. begin() always
+// takes the total size, so a commit() keeps the other regions.
+uint8_t* region() {
+    EEPROM.begin(platform::eeprom::kTotalSize);
+    return EEPROM.getDataPtr() + platform::eeprom::kCredentialsOffset;
+}
 
 uint32_t crc32(const uint8_t* data, size_t len) {
     uint32_t crc = 0xFFFFFFFFu;
@@ -28,8 +37,7 @@ uint32_t crc32(const uint8_t* data, size_t len) {
 } // namespace
 
 bool CredentialStore::load(Credentials& out) {
-    EEPROM.begin(kSize);
-    const uint8_t* data = EEPROM.getConstDataPtr();
+    const uint8_t* data = region();
 
     uint32_t magic = 0;
     uint16_t len = 0;
@@ -66,8 +74,7 @@ bool CredentialStore::save(const Credentials& in) {
         return false;
     }
 
-    EEPROM.begin(kSize);
-    uint8_t* data = EEPROM.getDataPtr();
+    uint8_t* data = region();
     memset(data, 0, kSize);
     const uint16_t len16 = (uint16_t)len;
     const uint32_t crc = crc32((const uint8_t*)jsonBuf, len);
@@ -88,8 +95,7 @@ bool CredentialStore::save(const Credentials& in) {
 }
 
 bool CredentialStore::clear() {
-    EEPROM.begin(kSize);
-    memset(EEPROM.getDataPtr(), 0, kSize);
+    memset(region(), 0, kSize);
     const bool ok = EEPROM.commit();
     EEPROM.end();
     if (ok) {

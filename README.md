@@ -17,7 +17,8 @@ directly on the device.
 - **Web dashboard**: responsive (Bootstrap 5), dark/light theme, metric cards, history charts (Chart.js) with 1/6/12/24 h ranges, device diagnostics.
 - **REST API** (`/api/v1/*`) returning JSON.
 - **Remote sensors**: other devices on the local network can push their values with a generic JSON payload; they're shown on the dashboard next to the local sensors, marked as remote.
-- **First setup from the browser**: no credentials in the source code. On first boot the device opens the setup page (`http://airmonitor.local/login`), tests the Wi-Fi connection and saves the settings only if it works. Holding the FLASH button for 5 s erases them.
+- **Wall surface sensors**: a remote value tagged `surfaceTemperature` (or `surfaceHumidity`) can be promoted, by drag and drop on the dashboard, to feed the mold and condensation risk with the conditions at the wall instead of the room air.
+- **First setup from the browser**: no credentials in the source code. On first boot the device opens the setup page (`http://airmonitor.local/login`), saves the settings and restarts; if the first connection fails within 30 s it goes back to the setup page. Holding the FLASH button for 5 s erases them.
 - **Networking**: Wi-Fi station mode with auto-reconnect, a fallback access point when the network can't be reached, mDNS (`http://<hostname>.local`) and NTP time sync.
 - **Fully non-blocking main loop**.
 - **Pluggable sensors**: drivers implement a common `ISensor` interface, so adding hardware doesn't touch the application logic.
@@ -184,6 +185,8 @@ Hold the **FLASH** button (GPIO0, D3 on NodeMCU / Wemos D1 mini) for **5 seconds
 is running. The credentials are erased, the on-board LED (GPIO2) **blinks 5 times** to confirm, and
 the device restarts in setup mode as soon as you release the button. A shorter press does nothing:
 the credentials stay as they are. The LED pin is `statusLedPin` in `AppConfig.h`.
+The [promoted wall sensors](#wall-surface-promoted-sensors) are kept in their own EEPROM area and
+are not erased by this reset.
 
 - Don't hold FLASH while powering on or pressing RST: GPIO0 low at boot starts the flash bootloader.
 - The RST button can't be used for this: while it's pressed the chip is held in reset and the
@@ -228,7 +231,9 @@ When mock mode is on, the API reports `"simulated": true` and the dashboard show
 | `pressure` | hPa | BME280/BMP280 |
 | `tvoc` | ppb | ENS160 |
 | `eco2` | ppm (estimated) | ENS160 |
-| `co2`, `pm25`, `illuminance`, `mq135`, `surfaceTemp` | various | Reserved for future sensors / mock mode |
+| `surfaceTemperature` | °C | A promoted remote sensor (see [Wall surface](#wall-surface-promoted-sensors)), or mock mode |
+| `surfaceHumidity` | % RH | A promoted remote sensor (relative humidity measured at the wall) |
+| `co2`, `pm25`, `illuminance`, `mq135` | various | Reserved for future sensors / mock mode |
 
 Every value has a **status**: `valid`, `stale` (not updated for 3 sampling intervals) or `invalid`.
 
@@ -240,8 +245,9 @@ Every value has a **status**: `valid`, `stale` (not updated for 3 sampling inter
 | `absoluteHumidity` | Absolute humidity (g/m³) |
 | `comfort` | Temperature comfort indicator |
 | `ventilation` | CO₂-based ventilation indicator (needs a measured `co2` sensor) |
-| `moldRisk` | Humidity above threshold, tracked over time |
-| `condensationRisk` | Surface temperature vs. dew point (needs `surfaceTemp`) |
+| `calculatedSurfaceHumidity` | Relative humidity at the wall (%), from the room air and `surfaceTemperature`; only while `surfaceHumidity` is missing |
+| `moldRisk` | Humidity above threshold, tracked over time: at the wall when known, else the room air (see `moldRiskBasis`) |
+| `condensationRisk` | Surface temperature vs. dew point (needs `surfaceTemperature`) |
 
 Indicators use one scale: **0 = good, 1 = attention, 2 = bad**.
 
@@ -252,7 +258,8 @@ Indicators use one scale: **0 = good, 1 = attention, 2 = bad**.
 | High / very high humidity | 70 % / 80 % RH |
 | Low humidity | 30 % RH |
 | Comfort temperature range | 18–26 °C (±2 °C tolerance = "attention") |
-| Mold risk | ≥ 70 % RH for ≥ 6 h |
+| Mold risk, room air | ≥ 70 % RH for ≥ 6 h |
+| Mold risk, wall surface | ≥ 80 % RH at the surface for ≥ 6 h |
 | Condensation margin | 2 °C above dew point |
 | Ventilation (CO₂) | good < 800 ppm, poor ≥ 1000 ppm |
 | PM2.5 | > 25 µg/m³ |
@@ -261,7 +268,7 @@ Indicators use one scale: **0 = good, 1 = attention, 2 = bad**.
 
 ## REST API
 
-All endpoints return JSON. All are `GET`, except `POST /api/v1/remote`. Responses aren't cached (`Cache-Control: no-store`).
+All endpoints return JSON. All are `GET`, except where a method is shown. Responses aren't cached (`Cache-Control: no-store`).
 
 | Endpoint | Description |
 |---|---|
@@ -273,6 +280,9 @@ All endpoints return JSON. All are `GET`, except `POST /api/v1/remote`. Response
 | `/api/v1/config` | Device name, refresh/sampling intervals, history settings, thresholds |
 | `/api/v1/remote` | Latest values of all remote devices (see [Remote sensors](#remote-sensors)) |
 | `POST /api/v1/remote` | Push values from a remote device |
+| `/api/v1/remote/promotions` | Promotable metrics and the remote device feeding each one |
+| `POST /api/v1/remote/promotions` | Promote a device: `{"metric":"surfaceTemperature","device":"sonda-muro"}` |
+| `DELETE /api/v1/remote/promotions?metric=` | Remove a promotion (back to the local value, if any) |
 
 Example: `GET /api/v1/current`
 
@@ -280,6 +290,7 @@ Example: `GET /api/v1/current`
 {
   "timestamp": 1765450000,
   "simulated": false,
+  "moldRiskBasis": "room",
   "metrics": {
     "temperature": { "value": 21.4, "unit": "°C", "status": "valid" },
     "humidity":    { "value": 72.1, "unit": "%",  "status": "valid" },
@@ -294,6 +305,9 @@ Example: `GET /api/v1/current`
 ```
 
 `/api/v1/sensors` lists local and remote sensors together, each with `"remote": true` or `false`.
+
+`moldRiskBasis` tells which humidity the mold risk uses: `surfaceMeasured` (promoted
+`surfaceHumidity`), `surfaceCalculated` (from the promoted `surfaceTemperature`) or `room`.
 
 In setup mode only the setup API exists (used by the `/login` page):
 
@@ -313,7 +327,8 @@ Warning codes: `HIGH_HUMIDITY`, `LOW_HUMIDITY`, `TEMPERATURE`, `MOLD_RISK`, `VEN
 Any device on the local network (another ESP8266/ESP32, a Raspberry Pi, a script, …) can send its
 readings to AirMonitor. Remote values are **generic**: the dashboard shows them as they are, as cards
 next to the local sensors, with a dashed border and a **remoto · &lt;device&gt;** badge.
-They aren't used for the history, statistics, derived metrics or warnings.
+They aren't used for the history, statistics, derived metrics or warnings, unless they are
+[promoted](#wall-surface-promoted-sensors).
 
 ### Payload
 
@@ -326,7 +341,8 @@ They aren't used for the history, statistics, derived metrics or warnings.
   "sensors": [
     { "name": "Temperatura", "value": 12.4, "unit": "°C" },
     { "name": "Umidità",     "value": 81,   "unit": "%" },
-    { "name": "Luce",        "value": 3200, "unit": "lux" }
+    { "name": "Luce",        "value": 3200, "unit": "lux" },
+    { "name": "Muro",        "value": 14.1, "unit": "°C", "tag": "surfaceTemperature" }
   ]
 }
 ```
@@ -338,6 +354,7 @@ They aren't used for the history, statistics, derived metrics or warnings.
 | `sensors[].name` | yes | 1–23 bytes |
 | `sensors[].value` | yes | Number |
 | `sensors[].unit` | yes | 0–11 bytes, `""` for dimensionless values |
+| `sensors[].tag` | no | Metric key the value stands for (any key of [Raw metrics](#raw-metrics)); at most one value per tag |
 | `interval` | no | Seconds between posts (default 60, range 1–3600) |
 
 - Each post **replaces** all the values of that device, so always send the complete set.
@@ -355,6 +372,28 @@ curl -X POST http://airmonitor.local/api/v1/remote \
   -H "Content-Type: application/json" \
   -d '{"device":"balcone","interval":60,"sensors":[{"name":"Temperatura","value":12.4,"unit":"°C"}]}'
 ```
+
+### Wall surface (promoted sensors)
+
+Mold grows where the air touching the wall is humid, and a cold wall makes it much more humid than
+the room: 20 °C / 60 % air is about 87 % on a 14 °C wall. So a remote sensor on the wall can be
+**promoted** to feed the local metrics:
+
+| Tag | Feeds | Effect |
+|---|---|---|
+| `surfaceTemperature` | `surfaceTemperature` | Condensation risk; mold risk on the humidity at the wall, calculated (`calculatedSurfaceHumidity`) |
+| `surfaceHumidity` | `surfaceHumidity` | Mold risk on the measured humidity at the wall (takes priority over the calculated one) |
+
+1. The device sends the value with its `tag` (a device can send several tagged values, e.g. a
+   temperature and humidity probe sends both tags, one per value).
+2. On the dashboard, drag its card onto the matching slot of **Superficie del muro**, or use its
+   **Usa come …** button (touch screens). Only values with a compatible tag can be dropped.
+3. **Rimuovi** on the slot removes the promotion.
+
+One device per metric. The promoted value then goes into the history, statistics, derived
+metrics and warnings like a local reading. The promotion is by device id and saved in EEPROM:
+it survives restarts and the credential reset. While the device is silent the metric is `stale`,
+then `invalid`, and the mold risk falls back to the room air.
 
 ### Optional API key
 

@@ -2,6 +2,7 @@
 
 #include <stdint.h>
 
+#include "domain/business/Measurements.h"
 #include "domain/business/MetricValue.h"
 
 namespace airmonitor::domain::business {
@@ -10,7 +11,9 @@ namespace airmonitor::domain::business {
 // network (POST /api/v1/remote).
 //
 // Remote values are generic (name, value, unit): they are shown on the
-// dashboard as they are and are NOT used for history or derived metrics.
+// dashboard as they are. A value may carry a tag (a metric key, e.g.
+// "surfaceTemperature"): a tagged value of a promoted device feeds that
+// metric, its history and the derived metrics (see RemoteMetricSources).
 //
 // Each update replaces the whole value set of a device. A device whose last
 // update is older than `staleAfterIntervals` x its interval is "stale"; after
@@ -32,10 +35,13 @@ class RemoteSensorRegistry {
     // are removed.
     static constexpr uint32_t kMinExpireMs = 3600000;
 
+    static constexpr uint8_t kNoTag = kMetricCount;
+
     struct Reading {
         char name[kNameLen];
         char unit[kUnitLen];
         float value;
+        uint8_t tag = kNoTag; // MetricId the value stands for, kNoTag = none
     };
 
     struct Device {
@@ -70,6 +76,12 @@ class RemoteSensorRegistry {
     uint8_t deviceCount() const;
     // i-th used device (0..deviceCount()-1), or nullptr.
     const Device* deviceAt(uint8_t i) const;
+
+    // Device by id, or nullptr.
+    const Device* findDevice(const char* id) const;
+
+    // The value of `d` tagged `tag`, or nullptr (at most one per tag).
+    static const Reading* taggedReading(const Device& d, uint8_t tag);
 
     MetricStatus statusOf(const Device& d, uint32_t nowMs) const;
     uint32_t ageMs(const Device& d, uint32_t nowMs) const { return nowMs - d.lastUpdateMs; }

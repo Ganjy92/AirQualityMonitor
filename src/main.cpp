@@ -26,9 +26,11 @@
 #include "domain/business/AirQualityService.h"
 #include "domain/business/Business.h"
 #include "domain/business/HistoryService.h"
+#include "domain/business/RemoteMetricSources.h"
 #include "domain/business/RemoteSensorRegistry.h"
 #include "domain/business/SnapshotService.h"
 #include "network/WifiManager.h"
+#include "platform/EepromMetricSourceStore.h"
 #include "platform/EspPlatform.h"
 #include "platform/LoggingService.h"
 #include "platform/TimeService.h"
@@ -64,16 +66,19 @@ Ens160 gEnvSensor;
 // Business layer.
 HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
 AirQualityService gAirQuality(gConfig.thresholds);
-SnapshotService gSnapshot(gSensors, gAirQuality);
 // Values pushed by remote devices via POST /api/v1/remote.
 RemoteSensorRegistry gRemote(gConfig.staleAfterIntervals);
+// Remote devices promoted to feed the wall metrics (saved in EEPROM).
+RemoteMetricSources gSources;
+SnapshotService gSnapshot(gSensors, gAirQuality, gRemote, gSources);
 
 // Infrastructure.
 WifiManager gWifi(gLog);
 EspPlatform gPlatform(gTime, gWifi);
+platform::EepromMetricSourceStore gSourceStore(gLog);
 
 // IBusiness implementation, exposed by the HTTP server.
-Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gPlatform);
+Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gSources, gSourceStore, gPlatform);
 server::HttpServer gHttp(80, gConfig, gBusiness);
 
 // Credentials (EEPROM sector), reset button and first-boot setup page.
@@ -89,7 +94,7 @@ bool gCredentialsPending = false;
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.
 MockSensor gMockSensor("mock_env",
-                       "temperature,humidity,pressure,co2,tvoc,eco2,pm25,illuminance,mq135,surfaceTemp",
+                       "temperature,humidity,pressure,co2,tvoc,eco2,pm25,illuminance,mq135,surfaceTemperature",
                        2000);
 #endif
 
@@ -239,6 +244,7 @@ void setup() {
         gCredentialsPending = gCredentials.status == provisioning::Credentials::Status::Pending;
     }
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
+    gSourceStore.load(gSources);
 
     // Filesystem with the dashboard (upload with "Upload Filesystem Image").
     const bool fsOk = LittleFS.begin();

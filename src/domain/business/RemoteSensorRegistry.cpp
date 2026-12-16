@@ -50,6 +50,20 @@ bool RemoteSensorRegistry::isValidUnit(const char* unit) {
     return strlen(unit) < kUnitLen && noControlChars(unit);
 }
 
+const RemoteSensorRegistry::Device* RemoteSensorRegistry::findDevice(const char* id) const {
+    if (id == nullptr) return nullptr;
+    const int i = find(id);
+    return i < 0 ? nullptr : &mDevices[i];
+}
+
+const RemoteSensorRegistry::Reading* RemoteSensorRegistry::taggedReading(const Device& d, uint8_t tag) {
+    if (tag == kNoTag) return nullptr;
+    for (uint8_t r = 0; r < d.count; ++r) {
+        if (d.readings[r].tag == tag) return &d.readings[r];
+    }
+    return nullptr;
+}
+
 int RemoteSensorRegistry::find(const char* id) const {
     for (uint8_t i = 0; i < kMaxDevices; ++i) {
         if (mDevices[i].used && strcmp(mDevices[i].id, id) == 0) {

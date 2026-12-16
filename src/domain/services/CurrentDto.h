@@ -34,11 +34,14 @@ struct WarningDto {
 
 // GET /api/v1/current
 struct CurrentDto {
-    static constexpr uint8_t kMaxMetrics = 16;
+    static constexpr uint8_t kMaxMetrics = 20;
     static constexpr uint8_t kMaxWarnings = 8;
 
     uint32_t timestamp = 0; // Unix time (seconds)
     bool simulated = false;
+    // Humidity the mold risk is based on: "room", "surfaceMeasured" or
+    // "surfaceCalculated" (see AirQualityService).
+    const char* moldRiskBasis = "room";
 
     MetricDto metrics[kMaxMetrics];
     uint8_t metricCount = 0;

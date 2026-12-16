@@ -6,7 +6,7 @@ namespace airmonitor::domain::services {
 
 // GET /api/v1/statistics
 struct StatisticsDto {
-    static constexpr uint8_t kMaxEntries = 10;
+    static constexpr uint8_t kMaxEntries = 12;
 
     struct Entry {
         const char* key = "";

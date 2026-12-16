@@ -107,8 +107,14 @@ struct AppConfig {
         float comfortLow = 18.0f;
         float comfortHigh = 26.0f;
 
-        // Mold risk: relative humidity above this for `moldPersistenceHours`.
+        // Mold risk: relative humidity above the threshold for
+        // `moldPersistenceHours`. With wall data (a promoted surface
+        // temperature or surface humidity sensor) the humidity at the wall
+        // surface is used, against `moldSurfaceHumidity` (building practice:
+        // mold grows when the surface stays above ~80%); otherwise the room
+        // air humidity, against `moldHumidity`.
         float moldHumidity = 70.0f;
+        float moldSurfaceHumidity = 80.0f;
         float moldPersistenceHours = 6.0f;
 
         // Condensation risk: surface temperature closer than this to the

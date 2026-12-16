@@ -10,13 +10,30 @@ namespace airmonitor::domain::business {
 //
 // The indicators (comfort, ventilation, moldRisk, condensationRisk) all use
 // the same scale: 0 = good, 1 = attention, 2 = bad.
+// Which humidity the mold risk is based on, best first.
+enum class MoldRiskBasis : uint8_t {
+    Room,              // room air humidity (no wall data)
+    SurfaceMeasured,   // humidity measured at the wall surface (promoted remote)
+    SurfaceCalculated, // humidity at the wall from room air + wall temperature
+};
+
+inline const char* toString(MoldRiskBasis b) {
+    switch (b) {
+        case MoldRiskBasis::SurfaceMeasured: return "surfaceMeasured";
+        case MoldRiskBasis::SurfaceCalculated: return "surfaceCalculated";
+        default: return "room";
+    }
+}
+
 struct DerivedMetrics {
-    MetricValue dewPoint;         // °C
-    MetricValue absoluteHumidity; // g/m³
-    MetricValue comfort;          // 0..2
-    MetricValue ventilation;      // 0..2
-    MetricValue moldRisk;         // 0..2
-    MetricValue condensationRisk; // 0..2
+    MetricValue dewPoint;                  // °C
+    MetricValue absoluteHumidity;          // g/m³
+    MetricValue calculatedSurfaceHumidity; // % at the wall, when not measured
+    MetricValue comfort;                   // 0..2
+    MetricValue ventilation;               // 0..2
+    MetricValue moldRisk;                  // 0..2
+    MetricValue condensationRisk;          // 0..2
+    MoldRiskBasis moldRiskBasis = MoldRiskBasis::Room;
 };
 
 // Pure, hardware independent formulas (unit tested on the host).
@@ -46,6 +63,18 @@ inline float absoluteHumidityGpm3(float tempC, float rhPercent) {
     return (saturationHpa * rhPercent * 2.1674f) / (273.15f + tempC);
 }
 
+// Relative humidity (%) of the room air once cooled to the wall surface
+// temperature: the same water vapour, a lower saturation pressure (Magnus).
+// Capped at 100 (beyond that the vapour condenses). NaN for invalid inputs.
+inline float surfaceRelativeHumidity(float airTempC, float airRhPercent, float surfaceTempC) {
+    if (!inRange(airTempC, airRhPercent) || surfaceTempC < -40.0f || surfaceTempC > 85.0f) {
+        return NAN;
+    }
+    auto saturationHpa = [](float t) { return 6.112f * expf((17.62f * t) / (243.12f + t)); };
+    const float rh = airRhPercent * saturationHpa(airTempC) / saturationHpa(surfaceTempC);
+    return rh > 100.0f ? 100.0f : rh;
+}
+
 // 0 = inside [low, high], 1 = within `tolerance` outside of it, 2 = beyond.
 inline int comfortIndicator(float tempC, float low, float high, float tolerance = 2.0f) {
     if (tempC >= low && tempC <= high) return 0;
@@ -69,9 +98,9 @@ inline int moldRisk(float rhPercent, float thresholdRh, float hoursAbove, float 
 
 // 2 = surface at/below dew point (condensation), 1 = within `margin` °C,
 // 0 = safe.
-inline int condensationRisk(float dewPointC, float surfaceTempC, float margin) {
-    if (surfaceTempC <= dewPointC) return 2;
-    if (surfaceTempC - dewPointC < margin) return 1;
+inline int condensationRisk(float dewPointC, float surfaceTemperatureC, float margin) {
+    if (surfaceTemperatureC <= dewPointC) return 2;
+    if (surfaceTemperatureC - dewPointC < margin) return 1;
     return 0;
 }
 

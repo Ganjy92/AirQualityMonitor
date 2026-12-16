@@ -30,6 +30,7 @@ class AirQualityService {
 
   private:
     const AppConfig::Thresholds& mTh;
+    MoldRiskBasis mBasis = MoldRiskBasis::Room; // basis of the running mold timer
     bool mHumid;
     uint32_t mHumidSinceMs;
     float mHoursAbove;

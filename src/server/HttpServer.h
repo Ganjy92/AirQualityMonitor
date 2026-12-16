@@ -22,6 +22,9 @@ namespace airmonitor::server {
 //   GET  /api/v1/config            -> IBusiness::getConfig
 //   GET  /api/v1/remote            -> IBusiness::getRemote
 //   POST /api/v1/remote            -> IBusiness::postRemote
+//   GET  /api/v1/remote/promotions -> IBusiness::getPromotions
+//   POST /api/v1/remote/promotions -> IBusiness::promote
+//   DELETE /api/v1/remote/promotions?metric= -> IBusiness::demote
 //
 // Its own job: routing, query/body/header reading, the optional API key,
 // body size limit, HTTP status codes. JSON <-> DTO conversion is in
@@ -48,6 +51,10 @@ class HttpServer {
     void handleConfig();
     void handleRemoteGet();
     void handleRemotePost();
+    void handlePromotionsGet();
+    void handlePromotionsPost();
+    void handlePromotionsDelete();
+    void sendPromotionResult(const domain::services::PromotionResultDto& result);
     void handleNotFound();
 
     // Value of ?hours= (0 when missing or invalid: the business picks the default).

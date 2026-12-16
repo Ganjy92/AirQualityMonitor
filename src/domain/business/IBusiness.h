@@ -23,6 +23,7 @@ class IBusiness {
   public:
     using SensorVisitor = std::function<void(const services::SensorDto&)>;
     using RemoteDeviceVisitor = std::function<void(const services::RemoteDeviceDto&)>;
+    using PromotionVisitor = std::function<void(const services::PromotionDto&)>;
 
     virtual ~IBusiness() = default;
 
@@ -50,6 +51,15 @@ class IBusiness {
 
     // POST /api/v1/remote: store the values pushed by a remote device.
     virtual services::RemotePostResultDto postRemote(const services::RemotePostRequestDto& request) = 0;
+
+    // GET /api/v1/remote/promotions: every promotable metric and its device.
+    virtual void getPromotions(const PromotionVisitor& visit) = 0;
+
+    // POST /api/v1/remote/promotions: a remote device feeds a local metric.
+    virtual services::PromotionResultDto promote(const services::PromotionRequestDto& request) = 0;
+
+    // DELETE /api/v1/remote/promotions?metric=: back to the local value.
+    virtual services::PromotionResultDto demote(const char* metric) = 0;
 };
 
 } // namespace airmonitor::domain::business

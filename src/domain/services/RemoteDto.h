@@ -8,6 +8,9 @@ namespace airmonitor::domain::services {
 struct RemoteReadingDto {
     const char* name = nullptr;
     const char* unit = nullptr;
+    // Optional metric key the value stands for (e.g. "surfaceTemperature"):
+    // makes the device promotable to feed that metric. nullptr = no tag.
+    const char* tag = nullptr;
     bool hasValue = false; // false when "value" is missing or not a number
     float value = 0.0f;
 };
@@ -57,6 +60,37 @@ struct RemoteDeviceDto {
     uint32_t updates = 0;
     RemoteReadingDto sensors[kMaxSensors];
     uint8_t count = 0;
+};
+
+// GET /api/v1/remote/promotions: one promotable metric and the remote
+// device promoted to feed it.
+struct PromotionDto {
+    const char* metric = "";  // metric key, e.g. "surfaceTemperature"
+    const char* device = "";  // "" when no device is promoted
+    const char* status = "invalid"; // of the promoted value
+    bool hasValue = false;
+    float value = 0.0f;
+    const char* unit = "";
+};
+
+// POST /api/v1/remote/promotions: promote `device` to feed `metric`.
+// DELETE /api/v1/remote/promotions?metric=...: `device` unused.
+struct PromotionRequestDto {
+    const char* metric = nullptr;
+    const char* device = nullptr;
+};
+
+enum class PromotionStatus : uint8_t {
+    Ok,          // 200
+    Invalid,     // 400: not a promotable metric, bad request
+    NotFound,    // 404: no such remote device
+    NotTagged,   // 409: the device sends no value tagged with the metric
+    StoreFailed, // 500: could not be saved
+};
+
+struct PromotionResultDto {
+    PromotionStatus status = PromotionStatus::Invalid;
+    const char* error = "";
 };
 
 } // namespace airmonitor::domain::services

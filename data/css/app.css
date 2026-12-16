@@ -206,3 +206,75 @@ body {
     font-weight: 600;
     word-break: break-all;
 }
+
+/* Remote values tagged with a metric key (e.g. surfaceTemperature). */
+.tag-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.25rem;
+    max-width: 100%;
+    margin-top: 0.35rem;
+    margin-left: 0.25rem;
+    font-size: 0.72rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 1rem;
+    border: 1px solid var(--muted);
+    color: var(--muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tag-badge.promoted {
+    border-color: var(--good);
+    color: var(--good);
+}
+
+.metric-card.draggable {
+    cursor: grab;
+}
+
+.promote-btn {
+    display: block;
+    width: 100%;
+    margin-top: 0.5rem;
+    font-size: 0.75rem;
+}
+
+/* Wall surface: drop slots for the promoted remote sensors. */
+.wall-slot {
+    background-color: var(--card-bg);
+    border: 2px dashed var(--border);
+    border-radius: 0.75rem;
+    padding: 1rem;
+    height: 100%;
+    transition: border-color 0.15s, background-color 0.15s;
+}
+
+.wall-slot.filled {
+    border-style: solid;
+    border-color: var(--good);
+}
+
+.wall-slot .icon {
+    color: var(--accent);
+    font-size: 1.25rem;
+}
+
+.wall-slot .value {
+    font-size: 1.6rem;
+    font-weight: 600;
+}
+
+.wall-slot .slot-hint {
+    color: var(--muted);
+    font-size: 0.85rem;
+}
+
+.wall-slot.drop-ready {
+    border-color: var(--accent);
+}
+
+.wall-slot.drop-over {
+    background-color: rgba(77, 171, 247, 0.12);
+}

@@ -12,6 +12,7 @@ struct ConfigDto {
         float comfortLow = 0.0f;
         float comfortHigh = 0.0f;
         float moldHumidity = 0.0f;
+        float moldSurfaceHumidity = 0.0f;
         float moldPersistenceHours = 0.0f;
         float condensationMargin = 0.0f;
         float ventilationGood = 0.0f;

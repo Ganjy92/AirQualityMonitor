@@ -23,7 +23,9 @@ const METRIC_META = {
     pm25: { icon: "bi-wind", unit: "µg/m³", label: "PM2.5", kind: "raw" },
     illuminance: { icon: "bi-brightness-high", unit: "lux", label: "Illuminazione", kind: "raw" },
     mq135: { icon: "bi-activity", unit: "", label: "Indice MQ135", kind: "raw" },
-    surfaceTemp: { icon: "bi-bricks", unit: "°C", label: "Temp. superficie", kind: "raw" },
+    surfaceTemperature: { icon: "bi-bricks", unit: "°C", label: "Temp. superficie muro", kind: "raw" },
+    surfaceHumidity: { icon: "bi-moisture", unit: "%", label: "Umidità superficie muro", kind: "raw" },
+    calculatedSurfaceHumidity: { icon: "bi-moisture", unit: "%", label: "Umidità superficie (calcolata)", kind: "raw" },
     comfort: { icon: "bi-emoji-smile", unit: "", label: "Comfort", kind: "indicator" },
     ventilation: { icon: "bi-fan", unit: "", label: "Ventilazione", kind: "indicator" },
     moldRisk: { icon: "bi-bug", unit: "", label: "Rischio muffa", kind: "indicator" },
@@ -33,24 +35,44 @@ const METRIC_META = {
 const INDICATOR_TEXT = ["Buono", "Attenzione", "Critico"];
 
 // Metrics stored in the history (raw ones only).
+const DERIVED_RAW = ["dewPoint", "absoluteHumidity", "calculatedSurfaceHumidity"];
 const HISTORY_METRICS = Object.keys(METRIC_META).filter(
-    (k) => METRIC_META[k].kind === "raw" && k !== "dewPoint" && k !== "absoluteHumidity"
+    (k) => METRIC_META[k].kind === "raw" && !DERIVED_RAW.includes(k)
 );
+
+// Metrics a remote device can be promoted to feed (tag = metric key).
+const PROMOTABLE = {
+    surfaceTemperature: { use: "Usa come temperatura superficiale" },
+    surfaceHumidity: { use: "Usa come umidità superficiale" },
+};
+
+// What the mold risk is based on (current.moldRiskBasis).
+const MOLD_BASIS_TEXT = {
+    room: "Rischio muffa stimato dall'umidità dell'ambiente: promuovi un sensore del muro per una stima più precisa.",
+    surfaceCalculated: "Rischio muffa calcolato sull'umidità alla superficie del muro, ricavata dalla sua temperatura.",
+    surfaceMeasured: "Rischio muffa calcolato sull'umidità misurata alla superficie del muro.",
+};
 
 let chart = null;
 let currentRange = 24; // hours
 let currentMetric = "temperature";
 let lastHistory = null;
 let lastHistoryFetch = 0;
+let dragging = false; // no re-render while a card is dragged
 
 // ---- Fetch helpers -------------------------------------------------------
 
-async function api(path) {
+async function api(path, options) {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
-        const res = await fetch(API_BASE + "/" + path, { signal: controller.signal, cache: "no-store" });
-        if (!res.ok) throw new Error("HTTP " + res.status);
+        const res = await fetch(API_BASE + "/" + path,
+            Object.assign({ signal: controller.signal, cache: "no-store" }, options || {}));
+        if (!res.ok) {
+            let msg = "HTTP " + res.status;
+            try { msg = (await res.json()).error || msg; } catch (e) { /* not JSON */ }
+            throw new Error(msg);
+        }
         return await res.json();
     } catch (e) {
         console.warn("API request failed:", path, e.message);
@@ -101,11 +123,11 @@ function statusBadge(status) {
     return '<span class="status-badge status-invalid ms-auto">n/d</span>';
 }
 
-function renderCards(current, remote) {
+function renderCards(current, remote, promotions) {
     const container = document.getElementById("metric-cards");
     container.innerHTML = "";
     if (current && current.metrics) renderLocalCards(container, current);
-    if (remote && remote.devices) renderRemoteCards(container, remote);
+    if (remote && remote.devices) renderRemoteCards(container, remote, promotions);
 }
 
 function renderLocalCards(container, current) {
@@ -136,9 +158,18 @@ function fmtRemote(value, unit) {
     return v + (unit ? " " + unit : "");
 }
 
-function renderRemoteCards(container, remote) {
+function promotedDevice(promotions, metric) {
+    const p = (promotions || []).find((x) => x.metric === metric);
+    return p ? p.device : null;
+}
+
+// A value tagged with a promotable metric can be dragged onto its wall slot,
+// or promoted with its button (touch screens have no drag and drop).
+function renderRemoteCards(container, remote, promotions) {
     for (const dev of remote.devices) {
         for (const s of dev.sensors || []) {
+            const promotable = s.tag && PROMOTABLE[s.tag];
+            const promoted = promotable && promotedDevice(promotions, s.tag) === dev.device;
             const card = el("div", "col-6 col-md-4 col-lg-3");
             card.innerHTML = `
                 <div class="metric-card remote">
@@ -152,14 +183,125 @@ function renderRemoteCards(container, remote) {
                         <i class="bi bi-broadcast-pin"></i><span></span>
                     </div>
                 </div>`;
+            const box = card.querySelector(".metric-card");
             card.querySelector(".value").textContent = fmtRemote(s.value, s.unit);
             card.querySelector(".name").textContent = s.name;
             card.querySelector(".remote-badge span").textContent = "remoto · " + dev.device;
             card.querySelector(".remote-badge").title =
                 `Sensore remoto "${dev.device}", aggiornato ${dev.ageSeconds}s fa`;
+
+            if (s.tag) {
+                const tag = el("div", "tag-badge" + (promoted ? " promoted" : ""));
+                tag.innerHTML = `<i class="bi ${promoted ? "bi-pin-angle-fill" : "bi-tag"}"></i><span></span>`;
+                const label = METRIC_META[s.tag] ? METRIC_META[s.tag].label : s.tag;
+                tag.querySelector("span").textContent = promoted ? "in uso · " + label : label;
+                box.appendChild(tag);
+            }
+            if (promotable && !promoted) {
+                box.classList.add("draggable");
+                box.draggable = true;
+                box.title = "Trascina sul pannello \"Superficie del muro\"";
+                box.addEventListener("dragstart", (e) => {
+                    dragging = true;
+                    e.dataTransfer.effectAllowed = "link";
+                    e.dataTransfer.setData("text/plain", JSON.stringify({ device: dev.device, tag: s.tag }));
+                    document.querySelectorAll(`.wall-slot[data-metric="${s.tag}"]`)
+                        .forEach((slot) => slot.classList.add("drop-ready"));
+                });
+                box.addEventListener("dragend", () => {
+                    dragging = false;
+                    document.querySelectorAll(".wall-slot").forEach((slot) =>
+                        slot.classList.remove("drop-ready", "drop-over"));
+                });
+                const btn = el("button", "btn btn-outline-secondary btn-sm promote-btn");
+                btn.type = "button";
+                btn.innerHTML = '<i class="bi bi-pin-angle"></i> ';
+                btn.appendChild(document.createTextNode(promotable.use));
+                btn.addEventListener("click", () => promote(s.tag, dev.device));
+                box.appendChild(btn);
+            }
             container.appendChild(card);
         }
     }
+}
+
+// ---- Wall surface (promotions) -------------------------------------------
+
+function renderWall(current, promotions) {
+    const slots = document.getElementById("wall-slots");
+    slots.innerHTML = "";
+    for (const metric of Object.keys(PROMOTABLE)) {
+        const meta = METRIC_META[metric];
+        const p = (promotions || []).find((x) => x.metric === metric) || {};
+        const col = el("div", "col-12 col-md-6");
+        col.innerHTML = `
+            <div class="wall-slot" data-metric="${metric}">
+                <div class="d-flex align-items-center mb-2">
+                    <span class="icon"><i class="bi ${meta.icon}"></i></span>
+                    <span class="ms-2 fw-semibold slot-label"></span>
+                </div>
+                <div class="slot-body"></div>
+            </div>`;
+        col.querySelector(".slot-label").textContent = meta.label;
+        const slot = col.querySelector(".wall-slot");
+        const body = col.querySelector(".slot-body");
+
+        if (p.device) {
+            slot.classList.add("filled");
+            body.innerHTML = `
+                <div class="d-flex align-items-center">
+                    <span class="value"></span>${statusBadge(p.status)}
+                </div>
+                <div class="d-flex align-items-center mt-1">
+                    <span class="remote-badge"><i class="bi bi-broadcast-pin"></i><span></span></span>
+                    <button type="button" class="btn btn-link btn-sm ms-auto demote-btn">
+                        <i class="bi bi-x-circle"></i> Rimuovi
+                    </button>
+                </div>`;
+            body.querySelector(".value").textContent = fmt(p.value, meta.unit);
+            body.querySelector(".remote-badge span").textContent = p.device;
+            body.querySelector(".demote-btn").addEventListener("click", () => demote(metric));
+        } else {
+            body.innerHTML = `<div class="slot-hint"><i class="bi bi-box-arrow-in-down"></i> </div>`;
+            body.querySelector(".slot-hint").appendChild(document.createTextNode(
+                `Trascina qui un sensore remoto con tag "${metric}"` +
+                (metric === "surfaceHumidity" ? " (opzionale: senza, l'umidità viene calcolata)" : "")));
+        }
+
+        slot.addEventListener("dragover", (e) => {
+            if (!slot.classList.contains("drop-ready")) return; // tag not compatible
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "link";
+            slot.classList.add("drop-over");
+        });
+        slot.addEventListener("dragleave", () => slot.classList.remove("drop-over"));
+        slot.addEventListener("drop", (e) => {
+            e.preventDefault();
+            let data = null;
+            try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) { return; }
+            if (data && data.tag === metric) promote(metric, data.device);
+        });
+        slots.appendChild(col);
+    }
+
+    const basis = document.getElementById("wall-basis");
+    basis.textContent = current ? (MOLD_BASIS_TEXT[current.moldRiskBasis] || "") : "";
+}
+
+async function promote(metric, device) {
+    const res = await api("remote/promotions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ metric, device }),
+    });
+    if (!res) alert("Promozione non riuscita: controlla che il sensore sia online e invii il tag corretto.");
+    await fetchAll();
+}
+
+async function demote(metric) {
+    const res = await api("remote/promotions?metric=" + encodeURIComponent(metric), { method: "DELETE" });
+    if (!res) alert("Operazione non riuscita.");
+    await fetchAll();
 }
 
 function renderInsights(current) {
@@ -379,9 +521,14 @@ async function fetchHistory() {
 }
 
 async function fetchAll() {
-    const [current, status, remote] = await Promise.all([api("current"), api("status"), api("remote")]);
+    const [current, status, remote, promos] = await Promise.all(
+        [api("current"), api("status"), api("remote"), api("remote/promotions")]);
+    const promotions = promos ? promos.promotions : null;
     renderHeader(current, status);
-    renderCards(current, remote);
+    if (!dragging) {
+        renderCards(current, remote, promotions);
+        renderWall(current, promotions);
+    }
     renderInsights(current);
     renderDiagnostics(status);
 

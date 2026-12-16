@@ -16,6 +16,7 @@ const char* stringOrNull(JsonVariantConst v) { return v.is<const char*>() ? v.as
 void write(const dto::CurrentDto& in, JsonDocument& out) {
     out["timestamp"] = in.timestamp;
     out["simulated"] = in.simulated;
+    out["moldRiskBasis"] = in.moldRiskBasis;
 
     JsonObject metrics = out["metrics"].to<JsonObject>();
     for (uint8_t i = 0; i < in.metricCount; ++i) {
@@ -89,6 +90,7 @@ void write(const dto::ConfigDto& in, JsonDocument& out) {
     th["comfortLow"] = in.thresholds.comfortLow;
     th["comfortHigh"] = in.thresholds.comfortHigh;
     th["moldHumidity"] = in.thresholds.moldHumidity;
+    th["moldSurfaceHumidity"] = in.thresholds.moldSurfaceHumidity;
     th["moldPersistenceHours"] = in.thresholds.moldPersistenceHours;
     th["condensationMargin"] = in.thresholds.condensationMargin;
     th["ventilationGood"] = in.thresholds.ventilationGood;
@@ -133,7 +135,32 @@ void write(const dto::RemoteDeviceDto& in, JsonObject out) {
         s["name"] = in.sensors[i].name;
         s["value"] = round2(in.sensors[i].value);
         s["unit"] = in.sensors[i].unit;
+        if (in.sensors[i].tag != nullptr) s["tag"] = in.sensors[i].tag;
     }
+}
+
+void write(const dto::PromotionDto& in, JsonObject out) {
+    out["metric"] = in.metric;
+    if (in.device[0] != '\0') {
+        out["device"] = in.device;
+    } else {
+        out["device"] = nullptr;
+    }
+    out["status"] = in.status;
+    if (in.hasValue) {
+        out["value"] = round2(in.value);
+    } else {
+        out["value"] = nullptr;
+    }
+    out["unit"] = in.unit;
+}
+
+void write(const dto::PromotionResultDto& in, JsonDocument& out) {
+    if (in.status != dto::PromotionStatus::Ok) {
+        writeError(in.error, out);
+        return;
+    }
+    out["ok"] = true;
 }
 
 size_t writeHistoryHeader(const dto::HistoryInfoDto& in, char* buf, size_t size) {
@@ -185,10 +212,27 @@ bool readRemotePost(const char* body, size_t length, JsonDocument& doc, dto::Rem
             dto::RemoteReadingDto& r = out.sensors[out.count++];
             r.name = stringOrNull(item["name"]);
             r.unit = stringOrNull(item["unit"]);
+            r.tag = stringOrNull(item["tag"]);
             r.hasValue = item["value"].is<float>();
             r.value = r.hasValue ? item["value"].as<float>() : 0.0f;
         }
     }
+    return true;
+}
+
+bool readPromotion(const char* body, size_t length, JsonDocument& doc, dto::PromotionRequestDto& out,
+                   const char*& error) {
+    out = dto::PromotionRequestDto();
+    if (deserializeJson(doc, body, length) != DeserializationError::Ok) {
+        error = "invalid JSON";
+        return false;
+    }
+    if (!doc.is<JsonObjectConst>()) {
+        error = "the payload must be a JSON object";
+        return false;
+    }
+    out.metric = stringOrNull(doc["metric"]);
+    out.device = stringOrNull(doc["device"]);
     return true;
 }
 
