@@ -152,8 +152,8 @@ Without stored credentials (first boot, or after a reset) the device starts in *
    default `airmonitor`).
 2. The setup page opens by itself (captive portal). Otherwise open
    **`http://airmonitor.local/login`** or `http://192.168.4.1/login`.
-3. Pick your network from the list, enter the password and, if you like, the device name, the
-   hostname and the API key for remote sensors.
+3. Pick your network from the list, enter the password and, if you like, the device name. The
+   hostname and the API key for remote sensors are under **Opzioni avanzate** (press the arrow).
 4. Press **Verifica e salva**. The device tries to connect while keeping the setup network up:
    - it works: the credentials are saved, the device restarts and joins your network. Reconnect
      the phone to your network and open `http://<hostname>.local`;
@@ -175,8 +175,9 @@ password). Only the reset button, or a full flash erase (`pio run -t erase`), re
 #### Reset the credentials
 
 Hold the **FLASH** button (GPIO0, D3 on NodeMCU / Wemos D1 mini) for **5 seconds** while the device
-is running. The credentials are erased and the device restarts in setup mode. A shorter press does
-nothing: the credentials stay as they are.
+is running. The credentials are erased, the on-board LED (GPIO2) **blinks 5 times** to confirm, and
+the device restarts in setup mode as soon as you release the button. A shorter press does nothing:
+the credentials stay as they are. The LED pin is `statusLedPin` in `AppConfig.h`.
 
 - Don't hold FLASH while powering on or pressing RST: GPIO0 low at boot starts the flash bootloader.
 - The RST button can't be used for this: while it's pressed the chip is held in reset and the
@@ -352,8 +353,8 @@ curl -X POST http://airmonitor.local/api/v1/remote \
 
 ### Optional API key
 
-By default any device on the LAN can post. To require a key, set **API key sensori remoti** in the
-advanced options of the setup page (the **Genera** button creates a random one). To change it later,
+By default any device on the LAN can post. To require a key, set **API key sensori remoti** under
+**Opzioni avanzate** on the setup page (the **Genera** button creates a random one). To change it later,
 reset the credentials and run the setup again.
 
 Remote devices then send it in the `X-Api-Key` header. The traffic is plain HTTP, so the key only

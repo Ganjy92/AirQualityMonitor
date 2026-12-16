@@ -35,6 +35,7 @@
 #include "provisioning/Credentials.h"
 #include "provisioning/ResetButton.h"
 #include "provisioning/SetupPortal.h"
+#include "provisioning/StatusLed.h"
 #include "sensors/Bme280.h"
 #include "sensors/Ens160.h"
 #include "sensors/MockSensor.h"
@@ -77,6 +78,7 @@ server::HttpServer gHttp(80, gConfig, gBusiness);
 provisioning::Credentials gCredentials;
 provisioning::CredentialStore gCredentialStore(gLog);
 provisioning::ResetButton gResetButton(gConfig.resetButtonPin, gConfig.resetHoldMs, gLog);
+provisioning::StatusLed gStatusLed(gConfig.statusLedPin, gConfig.statusLedActiveLow);
 provisioning::SetupPortal* gPortal = nullptr; // created only in setup mode
 
 #if USE_MOCK_SENSOR
@@ -275,11 +277,16 @@ void loop() {
         gHttp.handleClient();
     }
 
-    // 5. Reset button: held for 5 s erases the credentials.
+    // 5. Reset button: held for 5 s erases the credentials; the LED blinks
+    //    5 times to confirm, then the device restarts once it is released.
     if (gResetButton.update(now)) {
-        gLog.warn("Tasto reset tenuto premuto: cancello le credenziali e riavvio in modalita' configurazione");
-        gCredentialStore.clear();
-        delay(100);
-        ESP.restart();
+        gLog.warn("Tasto reset tenuto premuto: cancello le credenziali");
+        if (gCredentialStore.clear()) {
+            gStatusLed.blink(5);
+            gLog.warn("Credenziali cancellate: rilascia il tasto, riavvio in modalita' configurazione");
+            gResetButton.waitForRelease(10000);
+            delay(100);
+            ESP.restart();
+        }
     }
 }

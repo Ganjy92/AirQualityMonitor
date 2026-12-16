@@ -8,6 +8,13 @@ namespace airmonitor::provisioning {
 
 void ResetButton::begin() { pinMode(mPin, INPUT_PULLUP); }
 
+void ResetButton::waitForRelease(uint32_t timeoutMs) {
+    const uint32_t start = millis();
+    while (digitalRead(mPin) == LOW && (uint32_t)(millis() - start) < timeoutMs) {
+        delay(10);
+    }
+}
+
 bool ResetButton::update(uint32_t nowMs) {
     switch (mDetector.update(digitalRead(mPin) == LOW, nowMs)) {
         case LongPressDetector::Event::Pressed:

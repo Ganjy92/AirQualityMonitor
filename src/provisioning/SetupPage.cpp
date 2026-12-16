@@ -29,8 +29,10 @@ input:focus,select:focus{outline:2px solid var(--accent);border-color:transparen
 button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 button.primary{width:100%;margin-top:20px;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 button:disabled{opacity:.55;cursor:default}
-details{margin-top:16px}
-summary{cursor:pointer;color:var(--muted)}
+.adv-toggle{display:flex;align-items:center;gap:8px;width:100%;margin-top:18px;padding:8px 0;border:0;border-radius:0;color:var(--muted);text-align:left}
+.adv-toggle .chev{display:inline-block;transition:transform .15s}
+.adv-toggle[aria-expanded="true"] .chev{transform:rotate(90deg)}
+.adv[hidden]{display:none}
 .msg{margin-top:16px;padding:12px;border-radius:8px;display:none}
 .msg.show{display:block}
 .msg.info{border:1px solid var(--line)}
@@ -62,18 +64,18 @@ a{color:var(--accent)}
 <label for="deviceName">Nome dispositivo</label>
 <input id="deviceName" name="deviceName" maxlength="32" required>
 
+<button type="button" class="adv-toggle" id="advToggle" aria-expanded="false" aria-controls="adv"><span class="chev">&#9656;</span> Opzioni avanzate</button>
+<div class="adv" id="adv" hidden>
 <label for="hostname">Hostname <span class="hint" id="hostHint"></span></label>
 <input id="hostname" name="hostname" maxlength="32" required pattern="[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?">
 
-<details>
-<summary>Opzioni avanzate</summary>
 <label for="apiKey">API key sensori remoti <span class="hint">(facoltativa)</span></label>
 <div class="row">
 <input id="apiKey" name="apiKey" maxlength="64" spellcheck="false">
 <button type="button" id="gen">Genera</button>
 </div>
 <div class="hint">Se impostata, i sensori remoti devono inviarla nell'header X-Api-Key.</div>
-</details>
+</div>
 
 <button class="primary" id="go" type="submit">Verifica e salva</button>
 <div class="msg" id="msg" role="status"></div>
@@ -84,6 +86,12 @@ a{color:var(--accent)}
 var $=function(id){return document.getElementById(id)};
 var f=$('f'),msg=$('msg'),go=$('go');
 var FIELDS=['ssid','password','deviceName','hostname','apiKey'];
+var ADVANCED=['hostname','apiKey'];
+
+// Advanced options: hidden until the arrow is pressed.
+var advBtn=$('advToggle'),adv=$('adv');
+function setAdv(open){adv.hidden=!open;advBtn.setAttribute('aria-expanded',open?'true':'false');}
+advBtn.onclick=function(){setAdv(adv.hidden)};
 
 function show(kind,lines){
   msg.className='msg show '+kind;
@@ -96,7 +104,7 @@ function show(kind,lines){
 }
 function mark(field){
   FIELDS.forEach(function(k){$(k).classList.toggle('bad',k===field)});
-  if(field){var el=$(field);if(field==='apiKey')el.closest('details').open=true;el.focus();}
+  if(field){if(ADVANCED.indexOf(field)>=0)setAdv(true);$(field).focus();}
 }
 function api(path,opts){
   return fetch(path,opts).then(function(r){

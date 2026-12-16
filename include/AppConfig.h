@@ -51,6 +51,11 @@ struct AppConfig {
     uint8_t resetButtonPin = 0;
     uint32_t resetHoldMs = 5000;
 
+    // On-board LED: blinks 5 times to confirm the credentials reset.
+    // GPIO2 = the LED of the ESP-12 / ESP-WROOM-02 module, on when LOW.
+    uint8_t statusLedPin = 2;
+    bool statusLedActiveLow = true;
+
     // Setup page: time allowed for the test connection to the Wi-Fi network.
     uint32_t setupConnectTimeoutMs = 20000;
 

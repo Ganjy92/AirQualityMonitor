@@ -26,6 +26,10 @@ class ResetButton {
     // Call every loop. True when the long press is reached.
     bool update(uint32_t nowMs);
 
+    // Blocks until the button is released (or `timeoutMs` elapses), so a
+    // restart never happens with the button still held.
+    void waitForRelease(uint32_t timeoutMs);
+
   private:
     uint8_t mPin;
     uint32_t mHoldMs;
