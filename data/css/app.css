@@ -266,9 +266,66 @@ body {
     font-weight: 600;
 }
 
-.wall-slot .slot-hint {
+/* Empty slot: a visible drop target. */
+.wall-slot .slot-placeholder {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 0.35rem;
+    min-height: 5.5rem;
+    padding: 0.75rem;
+    border: 2px dashed var(--border);
+    border-radius: 0.5rem;
     color: var(--muted);
     font-size: 0.85rem;
+    text-align: center;
+}
+
+.wall-slot .slot-placeholder i {
+    font-size: 1.5rem;
+}
+
+.wall-slot.drop-ready .slot-placeholder {
+    border-color: var(--accent);
+    color: var(--accent);
+}
+
+/* Drag handle: touch drags start here (touch-action: none stops the page
+   from scrolling instead), the mouse can drag the whole card. */
+.drag-handle {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 2rem;
+    height: 2rem;
+    margin: -0.35rem 0.25rem -0.35rem -0.5rem;
+    color: var(--muted);
+    font-size: 1.2rem;
+    cursor: grab;
+    touch-action: none;
+}
+
+.metric-card.draggable {
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+}
+
+.metric-card.drag-source {
+    opacity: 0.4;
+}
+
+.drag-ghost {
+    position: fixed;
+    top: 0;
+    left: 0;
+    z-index: 1000;
+    pointer-events: none;
+    opacity: 0.9;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+    transition: none;
+    cursor: grabbing;
 }
 
 .wall-slot.drop-ready {
@@ -276,5 +333,6 @@ body {
 }
 
 .wall-slot.drop-over {
-    background-color: rgba(77, 171, 247, 0.12);
+    background-color: rgba(77, 171, 247, 0.15);
+    border-style: solid;
 }

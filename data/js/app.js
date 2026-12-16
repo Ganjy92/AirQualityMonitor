@@ -59,6 +59,7 @@ let currentMetric = "temperature";
 let lastHistory = null;
 let lastHistoryFetch = 0;
 let dragging = false; // no re-render while a card is dragged
+let lastRemote = null; // for the hints of the empty wall slots
 
 // ---- Fetch helpers -------------------------------------------------------
 
@@ -163,8 +164,9 @@ function promotedDevice(promotions, metric) {
     return p ? p.device : null;
 }
 
-// A value tagged with a promotable metric can be dragged onto its wall slot,
-// or promoted with its button (touch screens have no drag and drop).
+// A value tagged with a promotable metric can be dragged onto its wall slot
+// (mouse: the whole card; touch: the grip, so the card still scrolls the
+// page), or promoted with its button.
 function renderRemoteCards(container, remote, promotions) {
     for (const dev of remote.devices) {
         for (const s of dev.sensors || []) {
@@ -199,20 +201,11 @@ function renderRemoteCards(container, remote, promotions) {
             }
             if (promotable && !promoted) {
                 box.classList.add("draggable");
-                box.draggable = true;
                 box.title = "Trascina sul pannello \"Superficie del muro\"";
-                box.addEventListener("dragstart", (e) => {
-                    dragging = true;
-                    e.dataTransfer.effectAllowed = "link";
-                    e.dataTransfer.setData("text/plain", JSON.stringify({ device: dev.device, tag: s.tag }));
-                    document.querySelectorAll(`.wall-slot[data-metric="${s.tag}"]`)
-                        .forEach((slot) => slot.classList.add("drop-ready"));
-                });
-                box.addEventListener("dragend", () => {
-                    dragging = false;
-                    document.querySelectorAll(".wall-slot").forEach((slot) =>
-                        slot.classList.remove("drop-ready", "drop-over"));
-                });
+                const grip = el("span", "drag-handle", '<i class="bi bi-grip-vertical"></i>');
+                grip.title = "Tieni premuto e trascina su \"Superficie del muro\"";
+                box.querySelector(".d-flex").insertBefore(grip, box.querySelector(".d-flex").firstChild);
+                makeDraggable(box, grip, s.tag, dev.device);
                 const btn = el("button", "btn btn-outline-secondary btn-sm promote-btn");
                 btn.type = "button";
                 btn.innerHTML = '<i class="bi bi-pin-angle"></i> ';
@@ -225,7 +218,98 @@ function renderRemoteCards(container, remote, promotions) {
     }
 }
 
+// ---- Drag and drop ---------------------------------------------------------
+// Pointer events instead of HTML5 drag and drop: iOS Safari does not drag
+// page elements, pointer events work the same with mouse, finger and pen.
+
+const DRAG_THRESHOLD_PX = 6;
+const AUTOSCROLL_EDGE_PX = 70;
+
+function makeDraggable(box, grip, tag, device) {
+    box.addEventListener("pointerdown", (e) => {
+        const onGrip = grip.contains(e.target);
+        if (e.pointerType === "mouse" ? e.button !== 0 : !onGrip) return; // touch: grip only
+        if (e.target.closest("button")) return;
+        e.preventDefault();
+        startDrag(e, box, tag, device);
+    });
+}
+
+function startDrag(e, box, tag, device) {
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const rect = box.getBoundingClientRect();
+    let ghost = null;
+    let over = null;
+    let lastY = startY;
+    let scrollTimer = null;
+
+    const slotAt = (x, y) => {
+        const hit = document.elementFromPoint(x, y);
+        const slot = hit && hit.closest(".wall-slot");
+        return slot && slot.dataset.metric === tag ? slot : null;
+    };
+    const begin = () => {
+        dragging = true;
+        ghost = box.cloneNode(true);
+        ghost.classList.add("drag-ghost");
+        ghost.style.width = rect.width + "px";
+        ghost.style.height = rect.height + "px";
+        document.body.appendChild(ghost);
+        box.classList.add("drag-source");
+        document.querySelectorAll(`.wall-slot[data-metric="${tag}"]`)
+            .forEach((slot) => slot.classList.add("drop-ready"));
+        // Keep scrolling while the finger rests near the top/bottom edge.
+        scrollTimer = setInterval(() => {
+            if (lastY < AUTOSCROLL_EDGE_PX) window.scrollBy(0, -12);
+            else if (lastY > window.innerHeight - AUTOSCROLL_EDGE_PX) window.scrollBy(0, 12);
+        }, 16);
+    };
+    const move = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        lastY = ev.clientY;
+        if (!ghost) {
+            if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD_PX) return;
+            begin();
+        }
+        ev.preventDefault();
+        ghost.style.transform =
+            `translate(${rect.left + ev.clientX - startX}px, ${rect.top + ev.clientY - startY}px)`;
+        const slot = slotAt(ev.clientX, ev.clientY);
+        if (slot !== over) {
+            if (over) over.classList.remove("drop-over");
+            if (slot) slot.classList.add("drop-over");
+            over = slot;
+        }
+    };
+    const end = (ev) => {
+        if (ev.pointerId !== e.pointerId) return;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", end);
+        window.removeEventListener("pointercancel", end);
+        clearInterval(scrollTimer);
+        if (!ghost) return; // a tap, not a drag
+        ghost.remove();
+        box.classList.remove("drag-source");
+        document.querySelectorAll(".wall-slot").forEach((s) => s.classList.remove("drop-ready", "drop-over"));
+        dragging = false;
+        if (ev.type === "pointerup" && slotAt(ev.clientX, ev.clientY)) promote(tag, device);
+    };
+    window.addEventListener("pointermove", move, { passive: false });
+    window.addEventListener("pointerup", end);
+    window.addEventListener("pointercancel", end);
+}
+
 // ---- Wall surface (promotions) -------------------------------------------
+
+// Remote devices sending a value tagged with `metric`.
+function candidatesFor(remote, metric) {
+    const out = [];
+    for (const dev of (remote && remote.devices) || []) {
+        if ((dev.sensors || []).some((s) => s.tag === metric)) out.push(dev.device);
+    }
+    return out;
+}
 
 function renderWall(current, promotions) {
     const slots = document.getElementById("wall-slots");
@@ -262,25 +346,13 @@ function renderWall(current, promotions) {
             body.querySelector(".remote-badge span").textContent = p.device;
             body.querySelector(".demote-btn").addEventListener("click", () => demote(metric));
         } else {
-            body.innerHTML = `<div class="slot-hint"><i class="bi bi-box-arrow-in-down"></i> </div>`;
-            body.querySelector(".slot-hint").appendChild(document.createTextNode(
-                `Trascina qui un sensore remoto con tag "${metric}"` +
-                (metric === "surfaceHumidity" ? " (opzionale: senza, l'umidità viene calcolata)" : "")));
+            const candidates = candidatesFor(lastRemote, metric);
+            const optional = metric === "surfaceHumidity" ? " Opzionale: senza, l'umidità viene calcolata." : "";
+            body.innerHTML = `<div class="slot-placeholder"><i class="bi bi-box-arrow-in-down"></i><span></span></div>`;
+            body.querySelector(".slot-placeholder span").textContent = candidates.length
+                ? `Trascina qui ${candidates.join(", ")}.${optional}`
+                : `Nessun sensore remoto invia il tag "${metric}".${optional}`;
         }
-
-        slot.addEventListener("dragover", (e) => {
-            if (!slot.classList.contains("drop-ready")) return; // tag not compatible
-            e.preventDefault();
-            e.dataTransfer.dropEffect = "link";
-            slot.classList.add("drop-over");
-        });
-        slot.addEventListener("dragleave", () => slot.classList.remove("drop-over"));
-        slot.addEventListener("drop", (e) => {
-            e.preventDefault();
-            let data = null;
-            try { data = JSON.parse(e.dataTransfer.getData("text/plain")); } catch (err) { return; }
-            if (data && data.tag === metric) promote(metric, data.device);
-        });
         slots.appendChild(col);
     }
 
@@ -524,6 +596,7 @@ async function fetchAll() {
     const [current, status, remote, promos] = await Promise.all(
         [api("current"), api("status"), api("remote"), api("remote/promotions")]);
     const promotions = promos ? promos.promotions : null;
+    if (remote) lastRemote = remote;
     renderHeader(current, status);
     if (!dragging) {
         renderCards(current, remote, promotions);
