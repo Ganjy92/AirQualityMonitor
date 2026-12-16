@@ -11,6 +11,11 @@
 //   2. rebuild the API snapshot (raw + derived + warnings)
 //   3. average readings into the history, one sample per resolution period
 //   4. keep Wi-Fi / mDNS alive and serve HTTP requests
+//
+// Without stored credentials the device starts in setup mode instead: the
+// sensors still run, but the network part is the setup page
+// (provisioning::SetupPortal). Holding the reset button (FLASH, GPIO0) for
+// 5 s erases the credentials and restarts into setup mode.
 
 #include <Arduino.h>
 #include <LittleFS.h>
@@ -26,6 +31,10 @@
 #include "platform/EspPlatform.h"
 #include "platform/LoggingService.h"
 #include "platform/TimeService.h"
+#include "provisioning/CredentialStore.h"
+#include "provisioning/Credentials.h"
+#include "provisioning/ResetButton.h"
+#include "provisioning/SetupPortal.h"
 #include "sensors/Bme280.h"
 #include "sensors/Ens160.h"
 #include "sensors/MockSensor.h"
@@ -64,6 +73,12 @@ EspPlatform gPlatform(gTime, gWifi);
 Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gPlatform);
 server::HttpServer gHttp(80, gConfig, gBusiness);
 
+// Credentials (EEPROM sector), reset button and first-boot setup page.
+provisioning::Credentials gCredentials;
+provisioning::CredentialStore gCredentialStore(gLog);
+provisioning::ResetButton gResetButton(gConfig.resetButtonPin, gConfig.resetHoldMs, gLog);
+provisioning::SetupPortal* gPortal = nullptr; // created only in setup mode
+
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.
 MockSensor gMockSensor("mock_env",
@@ -73,6 +88,26 @@ MockSensor gMockSensor("mock_env",
 
 uint32_t gLastSnapshotMs = 0;
 uint32_t gLastHistoryMs = 0;
+
+// Points the configuration to the stored credentials.
+void applyCredentials(const provisioning::Credentials& c) {
+    gConfig.ssid = c.ssid;
+    gConfig.password = c.password;
+    gConfig.hostname = c.hostname;
+    gConfig.deviceName = c.deviceName;
+    gConfig.remoteApiKey = c.apiKey;
+}
+
+void startSetupMode() {
+    provisioning::SetupPortal::Options options;
+    options.defaultHostname = gConfig.hostname;
+    options.defaultDeviceName = gConfig.deviceName;
+    options.apPassword = gConfig.apPassword;
+    options.connectTimeoutMs = gConfig.setupConnectTimeoutMs;
+    // Heap, only in setup mode: normal operation does not pay its RAM.
+    gPortal = new provisioning::SetupPortal(options, gCredentialStore, gLog);
+    gPortal->begin();
+}
 
 void onSensorError(const char* name, const char* message) {
     gLog.warn("Sensore %s: %s", name, message);
@@ -147,6 +182,13 @@ void setup() {
     scanI2cBus();
     
     gTime = TimeService(millis());
+
+    // Credentials first: they give the device name and hostname.
+    gResetButton.begin();
+    const bool configured = gCredentialStore.load(gCredentials);
+    if (configured) {
+        applyCredentials(gCredentials);
+    }
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
 
     // Filesystem with the dashboard (upload with "Upload Filesystem Image").
@@ -182,17 +224,22 @@ void setup() {
     #endif
 
 
-    // Network (non-blocking: the loop starts immediately).
-    gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
-                gConfig.apFallbackAfterMs, gConfig.useMdns);
+    if (!configured) {
+        // No credentials: setup page only (the dashboard comes after setup).
+        startSetupMode();
+    } else {
+        // Network (non-blocking: the loop starts immediately).
+        gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
+                    gConfig.apFallbackAfterMs, gConfig.useMdns);
 
 #if USE_NTP
-    // SNTP runs in the background and re-syncs periodically on its own.
-    configTime(gConfig.timezone, gConfig.ntpServer);
+        // SNTP runs in the background and re-syncs periodically on its own.
+        configTime(gConfig.timezone, gConfig.ntpServer);
 #endif
 
-    gHttp.begin();
-    gLog.info("Server HTTP avviato sulla porta 80");
+        gHttp.begin();
+        gLog.info("Server HTTP avviato sulla porta 80");
+    }
 
     const uint32_t now = millis();
     gLastSnapshotMs = now;
@@ -220,7 +267,19 @@ void loop() {
         gHistory.commit(currentTimestamp());
     }
 
-    // 4. Network + HTTP.
-    gWifi.update(now);
-    gHttp.handleClient();
+    // 4. Network + HTTP (or the setup page).
+    if (gPortal != nullptr) {
+        gPortal->update(now);
+    } else {
+        gWifi.update(now);
+        gHttp.handleClient();
+    }
+
+    // 5. Reset button: held for 5 s erases the credentials.
+    if (gResetButton.update(now)) {
+        gLog.warn("Tasto reset tenuto premuto: cancello le credenziali e riavvio in modalita' configurazione");
+        gCredentialStore.clear();
+        delay(100);
+        ESP.restart();
+    }
 }

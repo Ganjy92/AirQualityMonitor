@@ -19,7 +19,7 @@ void WifiManager::begin(const char* hostname, const char* ssid, const char* pass
     mApPassword = apPassword;
     mApFallbackAfterMs = apFallbackAfterMs;
     mUseMdns = useMdns;
-    mHasCredentials = ssid != nullptr && ssid[0] != '\0' && strcmp(ssid, "YOUR_WIFI_SSID") != 0;
+    mHasCredentials = ssid != nullptr && ssid[0] != '\0';
     mDisconnectedSinceMs = millis();
 
     WiFi.persistent(false); // do not wear the flash with credentials
@@ -31,7 +31,7 @@ void WifiManager::begin(const char* hostname, const char* ssid, const char* pass
         mLog.info("Wi-Fi: connessione a '%s'...", ssid);
         WiFi.begin(ssid, password);
     } else {
-        mLog.warn("Wi-Fi: credenziali non configurate (crea include/Secrets.h)");
+        mLog.warn("Wi-Fi: credenziali non configurate");
         startAp();
     }
 }

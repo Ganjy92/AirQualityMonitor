@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unity.h>
 
+#include <string>
+
 #include "AppConfig.h"
 #include "domain/business/AirQualityService.h"
 #include "domain/business/Business.h"
@@ -18,6 +20,9 @@
 #include "sensors/MockSensor.h"
 #include "sensors/SensorManager.h"
 #include "server/JsonMapper.h"
+#include "provisioning/Credentials.h"
+#include "provisioning/CredentialsJson.h"
+#include "provisioning/LongPressDetector.h"
 
 using namespace airmonitor;
 using namespace airmonitor::domain::business;
@@ -591,6 +596,150 @@ void test_json_write() {
     TEST_ASSERT_EQUAL_UINT32(0, json::writeHistorySample(s, buf, 8)); // too small
 }
 
+
+// ---------------------------------------------------------------- provisioning
+
+namespace prov = airmonitor::provisioning;
+
+static prov::Credentials validCredentials() {
+    prov::Credentials c;
+    prov::copyField(c.ssid, sizeof(c.ssid), "CasaWiFi");
+    prov::copyField(c.password, sizeof(c.password), "password123");
+    prov::copyField(c.hostname, sizeof(c.hostname), "airmonitor");
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "Soggiorno");
+    return c;
+}
+
+static bool isValid(prov::Credentials c, const char* expectedField = nullptr) {
+    const char* field = nullptr;
+    const char* error = "";
+    const bool ok = prov::validate(c, field, error);
+    if (!ok && expectedField != nullptr) TEST_ASSERT_EQUAL_STRING(expectedField, field);
+    return ok;
+}
+
+void test_credentials_validation() {
+    TEST_ASSERT_TRUE(isValid(validCredentials()));
+
+    // Open network: empty password is fine; 1-7 characters is not.
+    prov::Credentials c = validCredentials();
+    c.password[0] = '\0';
+    TEST_ASSERT_TRUE(isValid(c));
+    prov::copyField(c.password, sizeof(c.password), "short");
+    TEST_ASSERT_FALSE(isValid(c, "password"));
+    prov::copyField(c.password, sizeof(c.password), std::string(63, 'x').c_str());
+    TEST_ASSERT_TRUE(isValid(c));
+
+    c = validCredentials();
+    c.ssid[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "ssid"));
+
+    // Hostname: normalized to lowercase, letters/digits/'-' only, no '-' at the ends.
+    c = validCredentials();
+    prov::copyField(c.hostname, sizeof(c.hostname), "Air-Monitor2");
+    const char* field = nullptr;
+    const char* error = "";
+    TEST_ASSERT_TRUE(prov::validate(c, field, error));
+    TEST_ASSERT_EQUAL_STRING("air-monitor2", c.hostname);
+    const char* badHosts[] = {"", "-air", "air-", "air monitor", "air.local", "air_monitor"};
+    for (const char* h : badHosts) {
+        c = validCredentials();
+        prov::copyField(c.hostname, sizeof(c.hostname), h);
+        TEST_ASSERT_FALSE_MESSAGE(isValid(c, "hostname"), h);
+    }
+
+    // Device name: required, UTF-8 allowed, no control characters.
+    c = validCredentials();
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "Cantina \xC2\xB0" "C");
+    TEST_ASSERT_TRUE(isValid(c));
+    c.deviceName[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "deviceName"));
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "a\nb");
+    TEST_ASSERT_FALSE(isValid(c, "deviceName"));
+
+    // API key: optional, printable ASCII without spaces.
+    c = validCredentials();
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "0123abcdEF-_.");
+    TEST_ASSERT_TRUE(isValid(c));
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "with space");
+    TEST_ASSERT_FALSE(isValid(c, "apiKey"));
+
+    // copyField truncates and reports it.
+    char small[4];
+    TEST_ASSERT_TRUE(prov::copyField(small, sizeof(small), "abc"));
+    TEST_ASSERT_FALSE(prov::copyField(small, sizeof(small), "abcd"));
+    TEST_ASSERT_EQUAL_STRING("abc", small);
+}
+
+void test_credentials_json() {
+    prov::Credentials c = validCredentials();
+    prov::copyField(c.password, sizeof(c.password), "p\"a\\ss word!");
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "key-1");
+
+    char buf[512];
+    const size_t len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"v\":1"));
+
+    prov::Credentials back;
+    const char* error = "";
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_EQUAL_STRING(c.ssid, back.ssid);
+    TEST_ASSERT_EQUAL_STRING(c.password, back.password);
+    TEST_ASSERT_EQUAL_STRING(c.hostname, back.hostname);
+    TEST_ASSERT_EQUAL_STRING(c.deviceName, back.deviceName);
+    TEST_ASSERT_EQUAL_STRING(c.apiKey, back.apiKey);
+
+    // Too small a buffer: nothing written.
+    TEST_ASSERT_EQUAL(0, prov::json::write(c, buf, 20));
+
+    // Missing fields read as "", wrong types and too long strings fail.
+    const char* partial = "{\"ssid\":\"x\"}";
+    TEST_ASSERT_TRUE(prov::json::read(partial, strlen(partial), back, error));
+    TEST_ASSERT_EQUAL_STRING("", back.password);
+    const char* wrongType = "{\"ssid\":5}";
+    TEST_ASSERT_FALSE(prov::json::read(wrongType, strlen(wrongType), back, error));
+    const std::string longSsid = "{\"ssid\":\"" + std::string(33, 'a') + "\"}";
+    TEST_ASSERT_FALSE(prov::json::read(longSsid.c_str(), longSsid.size(), back, error));
+    TEST_ASSERT_FALSE(prov::json::read("not json", 8, back, error));
+    TEST_ASSERT_FALSE(prov::json::read("[1]", 3, back, error));
+}
+
+void test_long_press_detector() {
+    using Event = prov::LongPressDetector::Event;
+    prov::LongPressDetector d(5000, 50);
+
+    TEST_ASSERT_TRUE(d.update(false, 0) == Event::None);
+
+    // Bounces shorter than the debounce time are ignored.
+    TEST_ASSERT_TRUE(d.update(true, 100) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 120) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 400) == Event::None);
+
+    // Press, release before 5 s: no long press.
+    TEST_ASSERT_TRUE(d.update(true, 1000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 1050) == Event::Pressed);
+    TEST_ASSERT_TRUE(d.update(true, 5900) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 5950) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 6000) == Event::Released);
+
+    // Held: the long press fires once, 5 s after the press began.
+    TEST_ASSERT_TRUE(d.update(true, 10000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 10050) == Event::Pressed);
+    TEST_ASSERT_TRUE(d.update(true, 14999) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 15000) == Event::LongPress);
+    TEST_ASSERT_TRUE(d.update(true, 20000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 21000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 21050) == Event::Released);
+
+    // millis() rollover while held.
+    prov::LongPressDetector r(5000, 50);
+    TEST_ASSERT_TRUE(r.update(true, 0xFFFFF000u) == Event::None);
+    TEST_ASSERT_TRUE(r.update(true, 0xFFFFF040u) == Event::Pressed);
+    TEST_ASSERT_TRUE(r.update(true, 0x00000100u) == Event::None);
+    TEST_ASSERT_TRUE(r.update(true, 0x00000388u) == Event::LongPress);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dew_point);
@@ -611,5 +760,8 @@ int main(int, char**) {
     RUN_TEST(test_business_history);
     RUN_TEST(test_json_read_remote_post);
     RUN_TEST(test_json_write);
+    RUN_TEST(test_credentials_validation);
+    RUN_TEST(test_credentials_json);
+    RUN_TEST(test_long_press_detector);
     return UNITY_END();
 }

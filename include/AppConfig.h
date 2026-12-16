@@ -13,8 +13,10 @@
 #define USE_NTP 1
 #endif
 
-// Wi-Fi credentials: include/Secrets.h if present (not versioned),
-// otherwise the placeholders in Secrets.example.h.
+// Build-time secrets (access point password, NTP server): include/Secrets.h
+// if present (not versioned), otherwise the defaults in Secrets.example.h.
+// The Wi-Fi credentials are NOT here: they are entered on the setup page
+// (http://<hostname>.local/login) and kept in flash (provisioning/).
 #if defined(__has_include)
 #if __has_include("Secrets.h")
 #include "Secrets.h"
@@ -25,13 +27,6 @@
 #include "Secrets.example.h"
 #endif
 
-// Optional key for POST /api/v1/remote. Define it in Secrets.h, e.g.
-//   #define AIRMONITOR_REMOTE_API_KEY "a-long-random-string"
-// Empty = no key required (any device on the local network can post).
-#ifndef AIRMONITOR_REMOTE_API_KEY
-#define AIRMONITOR_REMOTE_API_KEY ""
-#endif
-
 namespace airmonitor {
 
 // Centralized, tunable configuration.
@@ -39,19 +34,28 @@ namespace airmonitor {
 // All runtime parameters live here so that no magic numbers are scattered
 // across the classes.
 struct AppConfig {
-    // Device identity
-    const char* deviceName = secrets::kDeviceName;
-    const char* hostname = secrets::kHostname; // http://<hostname>.local
     const char* firmwareVersion = "1.0.0";
 
-    // Wi-Fi (station mode). Fill in Secrets.h with real credentials.
-    const char* ssid = secrets::kWifiSsid;
-    const char* password = secrets::kWifiPassword;
+    // Set at boot from the stored credentials (setup page). The values here
+    // are the defaults proposed by the setup page.
+    const char* deviceName = "AirMonitor";
+    const char* hostname = "airmonitor"; // http://<hostname>.local
+    const char* ssid = "";
+    const char* password = "";
+    const char* remoteApiKey = ""; // required X-Api-Key for POST /api/v1/remote, "" = none
 
-    // Remote sensors: required value of the X-Api-Key header ("" = none).
-    const char* remoteApiKey = AIRMONITOR_REMOTE_API_KEY;
+    // Credentials reset: hold this button for resetHoldMs while the device
+    // runs to erase the credentials and restart into the setup page.
+    // GPIO0 = the FLASH button of NodeMCU / Wemos boards (D3). Button to GND,
+    // internal pull-up. Do not hold it at power-on (flash bootloader).
+    uint8_t resetButtonPin = 0;
+    uint32_t resetHoldMs = 5000;
 
-    // Fallback access point, started when the station cannot connect.
+    // Setup page: time allowed for the test connection to the Wi-Fi network.
+    uint32_t setupConnectTimeoutMs = 20000;
+
+    // Access point "<hostname>-setup": setup page on first boot, dashboard
+    // when the configured network cannot be reached.
     const char* apPassword = secrets::kApPassword; // >= 8 chars
     uint32_t apFallbackAfterMs = 30000;
 
