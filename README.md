@@ -152,16 +152,22 @@ Without stored credentials (first boot, or after a reset) the device starts in *
    default `airmonitor`).
 2. The setup page opens by itself (captive portal). Otherwise open
    **`http://airmonitor.local/login`** or `http://192.168.4.1/login`.
-3. Pick your network from the list, enter the password and, if you like, the device name. The
-   hostname and the API key for remote sensors are under **Opzioni avanzate** (press the arrow).
-4. Press **Verifica e salva**. The device tries to connect while keeping the setup network up:
-   - it works: the credentials are saved, the device restarts and joins your network. Reconnect
-     the phone to your network and open `http://<hostname>.local`;
-   - it fails: the page shows why (wrong password, network not found, ...) and nothing is saved.
+3. Tap your network in the list (strongest first, with signal and lock icons; **Aggiorna** scans
+   again, hidden networks can be typed below the list), enter the password and, if you like, the
+   device name. The hostname and the API key for remote sensors are under **Opzioni avanzate**
+   (press the arrow).
+4. Press **Salva e collega**. The device saves the credentials, restarts and joins your network.
+   Reconnect the phone to your network and open `http://<hostname>.local`.
 
-When the device joins your router, the setup network may move to the router's channel: the phone
-can drop off for a few seconds. The page keeps retrying; if it loses the device, the link to
-`http://<hostname>.local` is shown anyway.
+There is no connection test from the setup page: when the ESP8266 joins the router, its access
+point moves to the router's channel and the phone drops off, so the result couldn't reach the page.
+The first real connection decides instead:
+
+- new credentials that never connected must succeed within **30 s** (`firstConnectTimeoutMs`), or
+  at once fail on a wrong password: then the device goes back to the setup network by itself, and
+  the page shows the reason with the values already filled in (type the Wi-Fi password again);
+- once they have connected, the credentials are confirmed for good: if the router is off later
+  (e.g. a power cut), the device keeps retrying and never falls back to the setup page.
 
 The sensors keep measuring in setup mode, but the dashboard is available only after setup.
 The device only uses 2.4 GHz networks.
@@ -293,10 +299,9 @@ In setup mode only the setup API exists (used by the `/login` page):
 
 | Endpoint | Description |
 |---|---|
-| `GET /api/v1/setup/info` | Defaults for the form (device name, hostname, access point name) |
+| `GET /api/v1/setup/info` | Form values: defaults, or those of the attempt that failed (never the Wi-Fi password) with `lastError` |
 | `GET /api/v1/setup/networks[?refresh=1]` | Wi-Fi scan results; `{"scanning":true}` while the scan runs |
-| `POST /api/v1/setup/connect` | Body `{"ssid","password","hostname","deviceName","apiKey"}`: starts the connection test (`202`), `400` with `error` and `field` if a value is invalid |
-| `GET /api/v1/setup/status` | `state`: `idle`, `testing`, `saved` or `failed`, plus `ssid`, `hostname`, `ip` (saved) or `error` (failed) |
+| `POST /api/v1/setup/save` | Body `{"ssid","password","hostname","deviceName","apiKey"}`: saves and restarts (`200`), `400` with `error` and `field` if a value is invalid |
 
 Warning codes: `HIGH_HUMIDITY`, `LOW_HUMIDITY`, `TEMPERATURE`, `MOLD_RISK`, `VENTILATION`,
 `CONDENSATION`, `PM25`. Warning messages and the dashboard are in Italian.
@@ -393,7 +398,7 @@ pio test -e native
 
 ## Security notes
 
-- Wi-Fi credentials are never in the source code: they're entered on the setup page and kept in the EEPROM sector, which the web server can't reach. They're saved only after a successful connection test.
+- Wi-Fi credentials are never in the source code: they're entered on the setup page and kept in the EEPROM sector, which the web server can't reach. New credentials are discarded back to the setup page if their first connection fails; once they have connected they are kept.
 - The setup page exists only while no credentials are stored. In normal operation, including the fallback access point, there is no way to change the credentials over the network: only the reset button (held 5 s) erases them.
 - Anyone with physical access to the device can reset it, or read the flash over USB: treat the device as trusted hardware.
 - Change the access point password (`kApPassword`) before deploying: it protects the setup network too.

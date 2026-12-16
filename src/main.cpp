@@ -18,6 +18,7 @@
 // 5 s erases the credentials and restarts into setup mode.
 
 #include <Arduino.h>
+#include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include <time.h>
 #include <Wire.h>
@@ -33,6 +34,7 @@
 #include "platform/TimeService.h"
 #include "provisioning/CredentialStore.h"
 #include "provisioning/Credentials.h"
+#include "provisioning/PendingConnection.h"
 #include "provisioning/ResetButton.h"
 #include "provisioning/SetupPortal.h"
 #include "provisioning/StatusLed.h"
@@ -80,6 +82,9 @@ provisioning::CredentialStore gCredentialStore(gLog);
 provisioning::ResetButton gResetButton(gConfig.resetButtonPin, gConfig.resetHoldMs, gLog);
 provisioning::StatusLed gStatusLed(gConfig.statusLedPin, gConfig.statusLedActiveLow);
 provisioning::SetupPortal* gPortal = nullptr; // created only in setup mode
+// Watches the first connection of credentials just saved from the setup page.
+provisioning::PendingConnection gPendingConnection(gConfig.firstConnectTimeoutMs);
+bool gCredentialsPending = false;
 
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.
@@ -100,12 +105,13 @@ void applyCredentials(const provisioning::Credentials& c) {
     gConfig.remoteApiKey = c.apiKey;
 }
 
-void startSetupMode() {
+// `previous`: the credentials whose first connection failed (form prefill).
+void startSetupMode(const provisioning::Credentials* previous) {
     provisioning::SetupPortal::Options options;
     options.defaultHostname = gConfig.hostname;
     options.defaultDeviceName = gConfig.deviceName;
     options.apPassword = gConfig.apPassword;
-    options.connectTimeoutMs = gConfig.setupConnectTimeoutMs;
+    options.previous = previous;
     // Heap, only in setup mode: normal operation does not pay its RAM.
     gPortal = new provisioning::SetupPortal(options, gCredentialStore, gLog);
     gPortal->begin();
@@ -116,6 +122,41 @@ void onSensorError(const char* name, const char* message) {
 }
 
 // Unix time when NTP is synced, otherwise uptime seconds.
+provisioning::PendingConnection::Link linkState() {
+    using Link = provisioning::PendingConnection::Link;
+    switch (WiFi.status()) {
+        case WL_CONNECTED: return Link::Connected;
+        case WL_WRONG_PASSWORD: return Link::WrongPassword;
+        case WL_NO_SSID_AVAIL: return Link::NoNetwork;
+        case WL_CONNECT_FAILED: return Link::Refused;
+        default: return Link::Connecting;
+    }
+}
+
+// First connection of new credentials: confirm them, or go back to the
+// setup page (with the reason) when they do not work.
+void checkPendingCredentials(uint32_t now) {
+    using Result = provisioning::PendingConnection::Result;
+    using Status = provisioning::Credentials::Status;
+    const Result r = gPendingConnection.update(linkState(), now);
+    if (r == Result::Confirmed) {
+        gCredentialsPending = false;
+        gCredentials.status = Status::Confirmed;
+        gCredentialStore.save(gCredentials);
+        gWifi.setApFallbackAfterMs(gConfig.apFallbackAfterMs);
+        gLog.info("Prima connessione riuscita: credenziali confermate");
+    } else if (r == Result::Failed) {
+        gCredentials.status = Status::Failed;
+        provisioning::copyField(gCredentials.lastError, sizeof(gCredentials.lastError),
+                                gPendingConnection.reason());
+        gCredentialStore.save(gCredentials);
+        gLog.warn("Connessione a '%s' non riuscita (%s): torno alla pagina di configurazione",
+                  gCredentials.ssid, gPendingConnection.reason());
+        delay(100);
+        ESP.restart();
+    }
+}
+
 uint32_t currentTimestamp() {
     const time_t now = time(nullptr);
     return TimeService::isEpochValid(now) ? (uint32_t)now : gTime.uptimeSeconds();
@@ -187,9 +228,15 @@ void setup() {
 
     // Credentials first: they give the device name and hostname.
     gResetButton.begin();
-    const bool configured = gCredentialStore.load(gCredentials);
+    // Setup mode without credentials, or when the first connection of the
+    // last saved ones failed.
+    const bool hasCredentials = gCredentialStore.load(gCredentials);
+    const bool lastAttemptFailed =
+        hasCredentials && gCredentials.status == provisioning::Credentials::Status::Failed;
+    const bool configured = hasCredentials && !lastAttemptFailed;
     if (configured) {
         applyCredentials(gCredentials);
+        gCredentialsPending = gCredentials.status == provisioning::Credentials::Status::Pending;
     }
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
 
@@ -227,12 +274,19 @@ void setup() {
 
 
     if (!configured) {
-        // No credentials: setup page only (the dashboard comes after setup).
-        startSetupMode();
+        // Setup page only (the dashboard comes after setup).
+        startSetupMode(lastAttemptFailed ? &gCredentials : nullptr);
     } else {
-        // Network (non-blocking: the loop starts immediately).
+        // Network (non-blocking: the loop starts immediately). While the new
+        // credentials are being tried there is no fallback access point: if
+        // they fail the device goes back to the setup page instead.
         gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
-                    gConfig.apFallbackAfterMs, gConfig.useMdns);
+                    gCredentialsPending ? UINT32_MAX : gConfig.apFallbackAfterMs, gConfig.useMdns);
+        if (gCredentialsPending) {
+            gPendingConnection.start(millis());
+            gLog.info("Prima connessione con le nuove credenziali: %lu s per riuscire",
+                      (unsigned long)(gConfig.firstConnectTimeoutMs / 1000u));
+        }
 
 #if USE_NTP
         // SNTP runs in the background and re-syncs periodically on its own.
@@ -275,6 +329,9 @@ void loop() {
     } else {
         gWifi.update(now);
         gHttp.handleClient();
+        if (gCredentialsPending) {
+            checkPendingCredentials(now);
+        }
     }
 
     // 5. Reset button: held for 5 s erases the credentials; the LED blinks

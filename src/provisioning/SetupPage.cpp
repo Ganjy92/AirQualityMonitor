@@ -11,8 +11,8 @@ const char kSetupPage[] PROGMEM = R"HTML(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Configurazione</title>
 <style>
-:root{color-scheme:light dark;--bg:#f4f6f8;--card:#fff;--fg:#1d2329;--muted:#66707a;--line:#d5dbe1;--accent:#0b72d9;--ok:#1a7f37;--err:#c62828}
-@media (prefers-color-scheme:dark){:root{--bg:#101418;--card:#1a2027;--fg:#e6eaee;--muted:#9aa4ae;--line:#2e3740;--accent:#4aa3ff;--ok:#4cc26a;--err:#ff6b6b}}
+:root{color-scheme:light dark;--bg:#f4f6f8;--card:#fff;--fg:#1d2329;--muted:#66707a;--line:#d5dbe1;--accent:#0b72d9;--sel:rgba(11,114,217,.12);--ok:#1a7f37;--err:#c62828}
+@media (prefers-color-scheme:dark){:root{--bg:#101418;--card:#1a2027;--fg:#e6eaee;--muted:#9aa4ae;--line:#2e3740;--accent:#4aa3ff;--sel:rgba(74,163,255,.16);--ok:#4cc26a;--err:#ff6b6b}}
 *{box-sizing:border-box}
 body{margin:0;font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:var(--bg);color:var(--fg)}
 main{max-width:440px;margin:0 auto;padding:24px 16px}
@@ -22,13 +22,26 @@ p.sub{color:var(--muted);margin:0 0 20px}
 label{display:block;font-weight:600;margin:14px 0 4px}
 label:first-child{margin-top:0}
 .hint{font-weight:400;color:var(--muted);font-size:.85rem}
-input,select{width:100%;padding:10px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px}
-input:focus,select:focus{outline:2px solid var(--accent);border-color:transparent}
+input{width:100%;padding:10px;font:inherit;color:inherit;background:transparent;border:1px solid var(--line);border-radius:8px}
+input:focus{outline:2px solid var(--accent);border-color:transparent}
 .row{display:flex;gap:8px}
 .row>*:first-child{flex:1}
 button{font:inherit;padding:10px 14px;border-radius:8px;border:1px solid var(--line);background:transparent;color:inherit;cursor:pointer}
 button.primary{width:100%;margin-top:20px;background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
 button:disabled{opacity:.55;cursor:default}
+.nets{border:1px solid var(--line);border-radius:8px;max-height:260px;overflow-y:auto}
+.net{display:flex;align-items:center;gap:10px;width:100%;padding:11px 12px;border:0;border-bottom:1px solid var(--line);border-radius:0;text-align:left}
+.net:last-child{border-bottom:0}
+.net.sel{background:var(--sel);font-weight:600}
+.net .name{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.net .lock{font-size:.85rem;color:var(--muted)}
+.bars{display:inline-flex;align-items:flex-end;gap:2px;height:14px}
+.bars i{display:block;width:4px;background:var(--line);border-radius:1px}
+.bars i:nth-child(1){height:4px}.bars i:nth-child(2){height:7px}.bars i:nth-child(3){height:10px}.bars i:nth-child(4){height:14px}
+.bars i.on{background:var(--fg)}
+.empty{padding:14px 12px;color:var(--muted)}
+.netbar{display:flex;justify-content:space-between;align-items:center;margin-top:6px}
+.netbar button{padding:6px 10px;font-size:.9rem}
 .adv-toggle{display:flex;align-items:center;gap:8px;width:100%;margin-top:18px;padding:8px 0;border:0;border-radius:0;color:var(--muted);text-align:left}
 .adv-toggle .chev{display:inline-block;transition:transform .15s}
 .adv-toggle[aria-expanded="true"] .chev{transform:rotate(90deg)}
@@ -38,6 +51,7 @@ button:disabled{opacity:.55;cursor:default}
 .msg.info{border:1px solid var(--line)}
 .msg.ok{border:1px solid var(--ok);color:var(--ok)}
 .msg.err{border:1px solid var(--err);color:var(--err)}
+.banner{margin:0 0 16px}
 .bad{border-color:var(--err)}
 a{color:var(--accent)}
 </style>
@@ -45,17 +59,15 @@ a{color:var(--accent)}
 <body>
 <main>
 <h1>Configurazione</h1>
-<p class="sub">Collega il dispositivo alla tua rete Wi-Fi. Le credenziali vengono salvate solo dopo una connessione riuscita.</p>
+<p class="sub">Collega il dispositivo alla tua rete Wi-Fi.</p>
+<div class="msg err banner" id="lastErr" role="alert"></div>
 <form class="card" id="f" autocomplete="off" novalidate>
-<label for="ssid">Rete Wi-Fi</label>
-<div class="row">
-<input id="ssid" name="ssid" list="nets" maxlength="32" required placeholder="Nome della rete">
-<button type="button" id="scan" title="Cerca reti">Cerca</button>
-</div>
-<datalist id="nets"></datalist>
-<div class="hint" id="scanInfo">Ricerca reti in corso...</div>
+<label>Rete Wi-Fi</label>
+<div class="nets" id="nets" role="listbox" aria-label="Reti disponibili"><div class="empty">Ricerca reti in corso...</div></div>
+<div class="netbar"><span class="hint" id="scanInfo"></span><button type="button" id="scan">&#8635; Aggiorna</button></div>
+<input id="ssid" name="ssid" maxlength="32" required placeholder="oppure scrivi il nome (rete nascosta)" style="margin-top:8px">
 
-<label for="password">Password Wi-Fi <span class="hint">(vuota per reti aperte)</span></label>
+<label for="password">Password Wi-Fi <span class="hint" id="pwdHint">(vuota per reti aperte)</span></label>
 <div class="row">
 <input id="password" name="password" type="password" maxlength="63">
 <button type="button" id="show">Mostra</button>
@@ -67,7 +79,7 @@ a{color:var(--accent)}
 <button type="button" class="adv-toggle" id="advToggle" aria-expanded="false" aria-controls="adv"><span class="chev">&#9656;</span> Opzioni avanzate</button>
 <div class="adv" id="adv" hidden>
 <label for="hostname">Hostname <span class="hint" id="hostHint"></span></label>
-<input id="hostname" name="hostname" maxlength="32" required pattern="[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?">
+<input id="hostname" name="hostname" maxlength="32" required>
 
 <label for="apiKey">API key sensori remoti <span class="hint">(facoltativa)</span></label>
 <div class="row">
@@ -77,7 +89,7 @@ a{color:var(--accent)}
 <div class="hint">Se impostata, i sensori remoti devono inviarla nell'header X-Api-Key.</div>
 </div>
 
-<button class="primary" id="go" type="submit">Verifica e salva</button>
+<button class="primary" id="go" type="submit">Salva e collega</button>
 <div class="msg" id="msg" role="status"></div>
 </form>
 </main>
@@ -87,21 +99,22 @@ var $=function(id){return document.getElementById(id)};
 var f=$('f'),msg=$('msg'),go=$('go');
 var FIELDS=['ssid','password','deviceName','hostname','apiKey'];
 var ADVANCED=['hostname','apiKey'];
+var apName='airmonitor-setup';
 
 // Advanced options: hidden until the arrow is pressed.
 var advBtn=$('advToggle'),adv=$('adv');
 function setAdv(open){adv.hidden=!open;advBtn.setAttribute('aria-expanded',open?'true':'false');}
 advBtn.onclick=function(){setAdv(adv.hidden)};
 
-function show(kind,lines){
-  msg.className='msg show '+kind;
-  msg.textContent='';
+function fill(el,lines){
+  el.textContent='';
   lines.forEach(function(l,i){
-    if(i)msg.appendChild(document.createElement('br'));
-    if(l&&l.href){var a=document.createElement('a');a.href=l.href;a.textContent=l.href;msg.appendChild(a);}
-    else msg.appendChild(document.createTextNode(l));
+    if(i)el.appendChild(document.createElement('br'));
+    if(l&&l.href){var a=document.createElement('a');a.href=l.href;a.textContent=l.href;el.appendChild(a);}
+    else el.appendChild(document.createTextNode(l));
   });
 }
+function show(kind,lines){msg.className='msg show '+kind;fill(msg,lines);}
 function mark(field){
   FIELDS.forEach(function(k){$(k).classList.toggle('bad',k===field)});
   if(field){if(ADVANCED.indexOf(field)>=0)setAdv(true);$(field).focus();}
@@ -112,34 +125,68 @@ function api(path,opts){
   });
 }
 function hostHint(){ $('hostHint').textContent='→ http://'+($('hostname').value||'...').toLowerCase()+'.local'; }
-
-// Form defaults from the device.
-api('/api/v1/setup/info').then(function(i){
-  if(!$('deviceName').value)$('deviceName').value=i.deviceName||'';
-  if(!$('hostname').value)$('hostname').value=i.hostname||'';
-  hostHint();
-}).catch(function(){});
 $('hostname').addEventListener('input',hostHint);
 
-// Wi-Fi scan (asynchronous on the device: poll until ready).
+// Defaults, or the values of the attempt that did not connect.
+api('/api/v1/setup/info').then(function(i){
+  if(i.apName)apName=i.apName;
+  ['ssid','deviceName','hostname','apiKey'].forEach(function(k){if(i[k]&&!$(k).value)$(k).value=i[k];});
+  if(i.apiKey)setAdv(true);
+  hostHint();highlight();
+  if(i.lastError){
+    var b=$('lastErr');b.classList.add('show');
+    fill(b,['La connessione a "'+i.ssid+'" non è riuscita: '+i.lastError+'.','Controlla i dati, inserisci di nuovo la password e salva.']);
+    $('password').focus();
+  }
+}).catch(function(){hostHint();});
+
+// ---- network list
+var networks=[];
+function bars(rssi){
+  var n=rssi>-55?4:rssi>-65?3:rssi>-75?2:1,s=document.createElement('span');
+  s.className='bars';s.title=rssi+' dBm';
+  for(var k=1;k<=4;k++){var i=document.createElement('i');if(k<=n)i.className='on';s.appendChild(i);}
+  return s;
+}
+function highlight(){
+  var cur=$('ssid').value;
+  Array.prototype.forEach.call($('nets').children,function(el){
+    var on=el.dataset&&el.dataset.ssid===cur;el.classList.toggle('sel',!!on);el.setAttribute('aria-selected',on?'true':'false');
+  });
+  var n=networks.filter(function(x){return x.ssid===cur})[0];
+  $('pwdHint').textContent=n&&!n.secure?'(rete aperta: lascia vuota)':'(vuota per reti aperte)';
+}
+function pick(n){
+  $('ssid').value=n.ssid;highlight();
+  if(n.secure){$('password').focus();}else{$('password').value='';}
+}
+function render(){
+  var box=$('nets');box.textContent='';
+  if(!networks.length){var e=document.createElement('div');e.className='empty';e.textContent='Nessuna rete trovata: premi Aggiorna o scrivi il nome qui sotto.';box.appendChild(e);return;}
+  networks.forEach(function(n){
+    var b=document.createElement('button');b.type='button';b.className='net';b.dataset.ssid=n.ssid;b.setAttribute('role','option');
+    var nm=document.createElement('span');nm.className='name';nm.textContent=n.ssid;b.appendChild(nm);
+    if(n.secure){var l=document.createElement('span');l.className='lock';l.textContent='🔒';l.title='Protetta';b.appendChild(l);}
+    b.appendChild(bars(n.rssi));
+    b.onclick=function(){pick(n)};
+    box.appendChild(b);
+  });
+  highlight();
+}
 var scanTimer=null;
 function loadNets(refresh){
   clearTimeout(scanTimer);
-  $('scanInfo').textContent='Ricerca reti in corso...';
+  $('scanInfo').textContent='Ricerca in corso...';$('scan').disabled=true;
   api('/api/v1/setup/networks'+(refresh?'?refresh=1':'')).then(function(r){
     if(r.scanning){scanTimer=setTimeout(function(){loadNets(false)},1500);return;}
-    var dl=$('nets');dl.textContent='';
-    var nets=(r.networks||[]).sort(function(a,b){return b.rssi-a.rssi});
-    nets.forEach(function(n){
-      var o=document.createElement('option');o.value=n.ssid;
-      o.label=n.ssid+'  ('+n.rssi+' dBm'+(n.secure?'':', aperta')+')';
-      dl.appendChild(o);
-    });
-    $('scanInfo').textContent=nets.length?nets.length+' reti trovate: scegli dall\'elenco o scrivi il nome.':'Nessuna rete trovata: scrivi il nome a mano.';
+    networks=(r.networks||[]).sort(function(a,b){return b.rssi-a.rssi});
+    $('scanInfo').textContent=networks.length?networks.length+' reti trovate':'';
+    $('scan').disabled=false;render();
   }).catch(function(){scanTimer=setTimeout(function(){loadNets(false)},3000)});
 }
 loadNets(false);
 $('scan').onclick=function(){loadNets(true)};
+$('ssid').addEventListener('input',highlight);
 
 $('show').onclick=function(){
   var p=$('password');p.type=p.type==='password'?'text':'password';
@@ -152,50 +199,12 @@ $('gen').onclick=function(){
 
 // Same rules as the firmware (validate() in Credentials.cpp), for a quick answer.
 function check(d){
-  if(!d.ssid)return['ssid','Inserisci il nome della rete Wi-Fi.'];
+  if(!d.ssid)return['ssid','Scegli una rete dall\'elenco o scrivine il nome.'];
   if(d.password&&d.password.length<8)return['password','La password Wi-Fi deve avere almeno 8 caratteri (vuota per reti aperte).'];
   if(!d.deviceName)return['deviceName','Inserisci il nome del dispositivo.'];
   if(!/^[a-z0-9]([a-z0-9-]*[a-z0-9])?$/.test(d.hostname))return['hostname','Hostname: solo lettere, numeri e "-", non all\'inizio o alla fine.'];
   if(/[^\x21-\x7e]/.test(d.apiKey))return['apiKey','API key: solo caratteri ASCII stampabili, senza spazi.'];
   return null;
-}
-
-function busy(on){go.disabled=on;FIELDS.forEach(function(k){$(k).disabled=on});go.textContent=on?'Verifica in corso...':'Verifica e salva';}
-
-var started=0,misses=0;
-function poll(){
-  api('/api/v1/setup/status').then(function(s){
-    misses=0;
-    if(s.state==='testing'){
-      show('info',['Connessione a "'+s.ssid+'" in corso... ('+Math.round((Date.now()-started)/1000)+' s)']);
-      setTimeout(poll,1000);
-    }else if(s.state==='saved'){
-      var url='http://'+s.hostname+'.local/';
-      show('ok',['Connesso a "'+s.ssid+'" (IP '+s.ip+'). Credenziali salvate.',
-        'Il dispositivo si riavvia. Collega questo dispositivo alla rete "'+s.ssid+'" e apri:',
-        {href:url},'oppure',{href:'http://'+s.ip+'/'}]);
-      go.textContent='Configurazione completata';
-    }else if(s.state==='failed'){
-      busy(false);
-      show('err',['Connessione non riuscita: '+s.error+'.','Nulla è stato salvato: correggi i dati e riprova.']);
-      mark(/password/.test(s.error)?'password':'ssid');
-    }else{busy(false);}
-  }).catch(function(){
-    // When the device joins the router the access point may change channel:
-    // the phone drops off for a few seconds, keep trying.
-    misses++;
-    if(misses<30){
-      show('info',['Collegamento al dispositivo perso per un momento (cambio di canale Wi-Fi), riprovo...']);
-      setTimeout(poll,2000);
-    }else{
-      var h=$('hostname').value.toLowerCase();
-      show('info',['Non riesco più a raggiungere il dispositivo.',
-        'Se la rete "'+$('ssid').value+'" è stata accettata, il dispositivo è già operativo: collegati a quella rete e apri',
-        {href:'http://'+h+'.local/'},
-        'Altrimenti ricollegati alla rete di configurazione e riprova.']);
-      busy(false);
-    }
-  });
 }
 
 f.addEventListener('submit',function(e){
@@ -204,12 +213,19 @@ f.addEventListener('submit',function(e){
   d.ssid=d.ssid.trim();d.deviceName=d.deviceName.trim();d.hostname=d.hostname.trim().toLowerCase();
   var bad=check(d);
   if(bad){mark(bad[0]);show('err',[bad[1]]);return;}
-  mark(null);busy(true);
-  show('info',['Avvio verifica...']);
-  api('/api/v1/setup/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(function(r){
-    if(r._code===202||r._code===409){started=Date.now();setTimeout(poll,1000);return;}
-    busy(false);mark(r.field||null);show('err',[r.error||'Errore '+r._code]);
-  }).catch(function(){busy(false);show('err',['Dispositivo non raggiungibile.'])});
+  mark(null);go.disabled=true;
+  api('/api/v1/setup/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)}).then(function(r){
+    if(r._code===200){
+      $('lastErr').classList.remove('show');
+      FIELDS.forEach(function(k){$(k).disabled=true});
+      go.textContent='Salvato';
+      show('ok',['Credenziali salvate. Il dispositivo si riavvia e si collega a "'+d.ssid+'".',
+        'Collega questo telefono o PC alla rete "'+d.ssid+'" e apri:',{href:'http://'+d.hostname+'.local/'},
+        'Se entro circa 30 secondi la connessione non riesce, la rete "'+apName+'" torna disponibile: ricollegati e questa pagina ti dirà cosa non ha funzionato.']);
+      return;
+    }
+    go.disabled=false;mark(r.field||null);show('err',[r.error||'Errore '+r._code]);
+  }).catch(function(){go.disabled=false;show('err',['Dispositivo non raggiungibile.'])});
 });
 })();
 </script>

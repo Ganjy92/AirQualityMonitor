@@ -25,6 +25,9 @@ class WifiManager {
     void update(uint32_t nowMs);
 
     bool isConnected() const;
+
+    // Changes the fallback access point delay (UINT32_MAX = never).
+    void setApFallbackAfterMs(uint32_t ms) { mApFallbackAfterMs = ms; }
     bool isApActive() const { return mApActive; }
     bool mdnsActive() const { return mMdnsStarted; }
 

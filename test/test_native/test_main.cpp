@@ -23,6 +23,7 @@
 #include "provisioning/Credentials.h"
 #include "provisioning/CredentialsJson.h"
 #include "provisioning/LongPressDetector.h"
+#include "provisioning/PendingConnection.h"
 
 using namespace airmonitor;
 using namespace airmonitor::domain::business;
@@ -740,6 +741,82 @@ void test_long_press_detector() {
     TEST_ASSERT_TRUE(r.update(true, 0x00000388u) == Event::LongPress);
 }
 
+
+void test_pending_connection() {
+    using Link = prov::PendingConnection::Link;
+    using Result = prov::PendingConnection::Result;
+
+    // Not started: nothing happens.
+    prov::PendingConnection idle(30000);
+    TEST_ASSERT_TRUE(idle.update(Link::Connected, 100) == Result::Wait);
+
+    // Connects within the time: confirmed once.
+    prov::PendingConnection ok(30000);
+    ok.start(1000);
+    TEST_ASSERT_TRUE(ok.update(Link::Connecting, 5000) == Result::Wait);
+    TEST_ASSERT_TRUE(ok.update(Link::Connected, 8000) == Result::Confirmed);
+    TEST_ASSERT_TRUE(ok.update(Link::Connected, 9000) == Result::Wait);
+
+    // Wrong password: fails at once.
+    prov::PendingConnection pwd(30000);
+    pwd.start(0);
+    TEST_ASSERT_TRUE(pwd.update(Link::WrongPassword, 2000) == Result::Failed);
+    TEST_ASSERT_EQUAL_STRING("password errata", pwd.reason());
+    TEST_ASSERT_TRUE(pwd.update(Link::WrongPassword, 3000) == Result::Wait);
+
+    // Network not found, then back to "connecting" while retrying: the
+    // timeout reports the last real problem.
+    prov::PendingConnection noNet(30000);
+    noNet.start(0);
+    TEST_ASSERT_TRUE(noNet.update(Link::NoNetwork, 5000) == Result::Wait);
+    TEST_ASSERT_TRUE(noNet.update(Link::Connecting, 29999) == Result::Wait);
+    TEST_ASSERT_TRUE(noNet.update(Link::Connecting, 30000) == Result::Failed);
+    TEST_ASSERT_NOT_NULL(strstr(noNet.reason(), "rete non trovata"));
+
+    // No answer at all.
+    prov::PendingConnection silent(30000);
+    silent.start(0xFFFFF000u); // across the millis() rollover
+    TEST_ASSERT_TRUE(silent.update(Link::Connecting, 0x00005000u) == Result::Wait);
+    TEST_ASSERT_TRUE(silent.update(Link::Connecting, 0x00006530u) == Result::Failed);
+    TEST_ASSERT_EQUAL_STRING("nessuna risposta dalla rete", silent.reason());
+
+    // Refused.
+    prov::PendingConnection refused(1000);
+    refused.start(0);
+    refused.update(Link::Refused, 500);
+    TEST_ASSERT_TRUE(refused.update(Link::Connecting, 1000) == Result::Failed);
+    TEST_ASSERT_NOT_NULL(strstr(refused.reason(), "rifiutata"));
+}
+
+void test_credentials_status_json() {
+    using Status = prov::Credentials::Status;
+    prov::Credentials c = validCredentials();
+    char buf[700];
+    prov::Credentials back;
+    const char* error = "";
+
+    // Default and round trip of each status, with the error text.
+    TEST_ASSERT_TRUE(c.status == Status::Confirmed);
+    c.status = Status::Pending;
+    size_t len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"status\":\"pending\""));
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Pending);
+
+    c.status = Status::Failed;
+    prov::copyField(c.lastError, sizeof(c.lastError), "password errata");
+    len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Failed);
+    TEST_ASSERT_EQUAL_STRING("password errata", back.lastError);
+
+    // Credentials saved by older firmware (no "status"): confirmed.
+    const char* old = "{\"v\":1,\"ssid\":\"x\"}";
+    TEST_ASSERT_TRUE(prov::json::read(old, strlen(old), back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Confirmed);
+    TEST_ASSERT_EQUAL_STRING("", back.lastError);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dew_point);
@@ -763,5 +840,7 @@ int main(int, char**) {
     RUN_TEST(test_credentials_validation);
     RUN_TEST(test_credentials_json);
     RUN_TEST(test_long_press_detector);
+    RUN_TEST(test_pending_connection);
+    RUN_TEST(test_credentials_status_json);
     return UNITY_END();
 }

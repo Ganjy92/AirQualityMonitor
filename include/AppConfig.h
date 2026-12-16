@@ -56,8 +56,10 @@ struct AppConfig {
     uint8_t statusLedPin = 2;
     bool statusLedActiveLow = true;
 
-    // Setup page: time allowed for the test connection to the Wi-Fi network.
-    uint32_t setupConnectTimeoutMs = 20000;
+    // New credentials from the setup page must connect within this time,
+    // otherwise the device goes back to the setup page with the reason.
+    // Credentials that already worked once are never discarded.
+    uint32_t firstConnectTimeoutMs = 30000;
 
     // Access point "<hostname>-setup": setup page on first boot, dashboard
     // when the configured network cannot be reached.
