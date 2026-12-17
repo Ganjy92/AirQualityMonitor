@@ -75,6 +75,10 @@ void HttpServer::begin() {
     mServer.on("/api/v1/config", HTTP_GET, [this]() { handleConfig(); });
     mServer.on("/api/v1/remote", HTTP_GET, [this]() { handleRemoteGet(); });
     mServer.on("/api/v1/remote", HTTP_POST, [this]() { handleRemotePost(); });
+    // Like the rest of the dashboard API, no key: local network only.
+    mServer.on("/api/v1/remote/promotions", HTTP_GET, [this]() { handlePromotionsGet(); });
+    mServer.on("/api/v1/remote/promotions", HTTP_POST, [this]() { handlePromotionsPost(); });
+    mServer.on("/api/v1/remote/promotions", HTTP_DELETE, [this]() { handlePromotionsDelete(); });
     // Needed to read the X-Api-Key header in checkApiKey().
     mServer.collectHeaders("X-Api-Key");
     if (mFsMounted) {
@@ -201,6 +205,52 @@ void HttpServer::handleRemotePost() {
         case dto::RemotePostStatus::Ok: code = 200; break;
         case dto::RemotePostStatus::Full: code = 507; break;
         default: code = 400; break;
+    }
+    JsonDocument doc;
+    json::write(result, doc);
+    sendDocument(doc, code);
+}
+
+void HttpServer::handlePromotionsGet() {
+    JsonDocument doc;
+    JsonArray arr = doc["promotions"].to<JsonArray>();
+    mBusiness.getPromotions([&arr](const dto::PromotionDto& p) { json::write(p, arr.add<JsonObject>()); });
+    sendDocument(doc);
+}
+
+void HttpServer::handlePromotionsPost() {
+    if (!mServer.hasArg("plain")) {
+        sendError(400, "empty body: send {\"metric\":..,\"device\":..}");
+        return;
+    }
+    const String& body = mServer.arg("plain");
+    if (body.length() > 256) {
+        sendError(413, "payload too large");
+        return;
+    }
+    JsonDocument payload; // the request DTO points into it
+    dto::PromotionRequestDto request;
+    const char* error = "";
+    if (!json::readPromotion(body.c_str(), body.length(), payload, request, error)) {
+        sendError(400, error);
+        return;
+    }
+    sendPromotionResult(mBusiness.promote(request));
+}
+
+void HttpServer::handlePromotionsDelete() {
+    const String metric = mServer.arg("metric");
+    sendPromotionResult(mBusiness.demote(metric.c_str()));
+}
+
+void HttpServer::sendPromotionResult(const dto::PromotionResultDto& result) {
+    int code = 400;
+    switch (result.status) {
+        case dto::PromotionStatus::Ok: code = 200; break;
+        case dto::PromotionStatus::Invalid: code = 400; break;
+        case dto::PromotionStatus::NotFound: code = 404; break;
+        case dto::PromotionStatus::NotTagged: code = 409; break;
+        case dto::PromotionStatus::StoreFailed: code = 500; break;
     }
     JsonDocument doc;
     json::write(result, doc);

@@ -12,7 +12,7 @@ struct HistoryInfoDto {
 
 // One averaged history sample. Only the metrics with a value are listed.
 struct HistorySampleDto {
-    static constexpr uint8_t kMaxValues = 10;
+    static constexpr uint8_t kMaxValues = 12;
 
     struct Value {
         const char* key = "";

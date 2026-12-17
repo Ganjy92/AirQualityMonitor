@@ -34,9 +34,42 @@ DerivedMetrics AirQualityService::compute(const Measurements& in, uint32_t nowMs
             MetricStatus::Valid);
     }
 
-    // --- Mold risk: humidity above threshold, tracked over time ---
-    if (hum.isValid()) {
-        if (hum.value >= mTh.moldHumidity) {
+    // --- Humidity at the wall surface: calculated from the room air and the
+    //     wall temperature, unless it is measured directly ---
+    const MetricValue& surfaceTemperature = in[kSurfaceTemperature];
+    const MetricValue& surfaceHumidity = in[kSurfaceHumidity];
+    out.calculatedSurfaceHumidity.unit = unit::Percent();
+    if (!surfaceHumidity.isValid() && surfaceTemperature.isValid() && temp.isValid() && hum.isValid()) {
+        const float rh = metrics::surfaceRelativeHumidity(temp.value, hum.value, surfaceTemperature.value);
+        if (!isnan(rh)) out.calculatedSurfaceHumidity.set(rh, MetricStatus::Valid);
+    }
+
+    // --- Mold risk: humidity above threshold, tracked over time. The best
+    //     available humidity: at the wall (measured, then calculated) with
+    //     the surface threshold, otherwise the room air with its threshold ---
+    float moldRh = NAN;
+    float moldThreshold = mTh.moldHumidity;
+    MoldRiskBasis basis = MoldRiskBasis::Room;
+    if (surfaceHumidity.isValid()) {
+        moldRh = surfaceHumidity.value;
+        moldThreshold = mTh.moldSurfaceHumidity;
+        basis = MoldRiskBasis::SurfaceMeasured;
+    } else if (out.calculatedSurfaceHumidity.isValid()) {
+        moldRh = out.calculatedSurfaceHumidity.value;
+        moldThreshold = mTh.moldSurfaceHumidity;
+        basis = MoldRiskBasis::SurfaceCalculated;
+    } else if (hum.isValid()) {
+        moldRh = hum.value;
+    }
+    if (basis != mBasis) {
+        // Another humidity (and threshold): restart the persistence timer.
+        mBasis = basis;
+        mHumid = false;
+        mHoursAbove = 0.0f;
+    }
+    out.moldRiskBasis = basis;
+    if (!isnan(moldRh)) {
+        if (moldRh >= moldThreshold) {
             if (!mHumid) {
                 mHumid = true;
                 mHumidSinceMs = nowMs;
@@ -47,15 +80,17 @@ DerivedMetrics AirQualityService::compute(const Measurements& in, uint32_t nowMs
             mHoursAbove = 0.0f;
         }
         out.moldRisk.set(
-            (float)metrics::moldRisk(hum.value, mTh.moldHumidity, mHoursAbove, mTh.moldPersistenceHours),
+            (float)metrics::moldRisk(moldRh, moldThreshold, mHoursAbove, mTh.moldPersistenceHours),
             MetricStatus::Valid);
+        out.moldHumidity = moldRh;
+        out.moldThreshold = moldThreshold;
+        out.moldHoursAbove = mHoursAbove;
     }
 
     // --- Condensation risk (only if dew point AND surface temperature exist) ---
-    if (out.dewPoint.isValid() && in[kSurfaceTemp].isValid()) {
+    if (out.dewPoint.isValid() && surfaceTemperature.isValid()) {
         out.condensationRisk.set(
-            (float)metrics::condensationRisk(out.dewPoint.value, in[kSurfaceTemp].value,
-                                             mTh.condensationMargin),
+            (float)metrics::condensationRisk(out.dewPoint.value, surfaceTemperature.value, mTh.condensationMargin),
             MetricStatus::Valid);
     }
 
@@ -91,10 +126,15 @@ uint8_t AirQualityService::warnings(const Measurements& in, const DerivedMetrics
     }
 
     if (d.moldRisk.isValid()) {
+        const bool wall = d.moldRiskBasis != MoldRiskBasis::Room;
         if (d.moldRisk.value >= 2.0f) {
-            add("MOLD_RISK", Severity::Error, "Umidità elevata da molte ore: rischio muffa.");
+            add("MOLD_RISK", Severity::Error,
+                wall ? "Umidità elevata sulla superficie del muro da molte ore: rischio muffa."
+                     : "Umidità elevata da molte ore: rischio muffa.");
         } else if (d.moldRisk.value >= 1.0f) {
-            add("MOLD_RISK", Severity::Info, "Umidità sopra la soglia muffa: monitorare.");
+            add("MOLD_RISK", Severity::Info,
+                wall ? "Umidità sulla superficie del muro sopra la soglia muffa: monitorare."
+                     : "Umidità sopra la soglia muffa: monitorare.");
         }
     }
 

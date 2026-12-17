@@ -9,7 +9,7 @@ namespace {
 
 static_assert(services::HistorySampleDto::kMaxValues >= kMetricCount, "HistorySampleDto too small");
 static_assert(services::StatisticsDto::kMaxEntries >= kMetricCount, "StatisticsDto too small");
-static_assert(services::CurrentDto::kMaxMetrics >= kMetricCount + 6, "CurrentDto too small");
+static_assert(services::CurrentDto::kMaxMetrics >= kMetricCount + 7, "CurrentDto too small");
 static_assert(services::CurrentDto::kMaxWarnings >= Snapshot::kMaxWarnings, "CurrentDto too small");
 static_assert(services::RemotePostRequestDto::kMaxSensors == RemoteSensorRegistry::kMaxReadings,
               "remote limits differ");
@@ -31,15 +31,31 @@ services::RemotePostResultDto invalid(const char* error) {
     return r;
 }
 
+services::PromotionResultDto promotionResult(services::PromotionStatus status, const char* error = "") {
+    services::PromotionResultDto r;
+    r.status = status;
+    r.error = error;
+    return r;
+}
+
+// Metric id of a promotable metric key, or kMetricCount.
+uint8_t promotableMetric(const char* key) {
+    const uint8_t m = key ? metricIdFromKey(key, strlen(key)) : kMetricCount;
+    return RemoteMetricSources::isPromotable(m) ? m : kMetricCount;
+}
+
 } // namespace
 
 Business::Business(const AppConfig& config, SensorManager& sensors, SnapshotService& snapshot,
-                   HistoryService& history, RemoteSensorRegistry& remote, IPlatform& platform)
+                   HistoryService& history, RemoteSensorRegistry& remote, RemoteMetricSources& sources,
+                   IMetricSourceStore& sourceStore, IPlatform& platform)
     : mConfig(config),
       mSensors(sensors),
       mSnapshot(snapshot),
       mHistory(history),
       mRemote(remote),
+      mSources(sources),
+      mSourceStore(sourceStore),
       mPlatform(platform) {}
 
 uint32_t Business::clampHours(uint32_t hours) const {
@@ -54,19 +70,30 @@ services::CurrentDto Business::getCurrent() {
     dto.timestamp = mPlatform.unixTime();
     dto.simulated = mSensors.anySimulated();
 
-    // Raw metrics: only those provided by at least one local sensor.
+    // Raw metrics: those provided by a local sensor or a promoted remote one.
     const uint16_t provided = mSensors.providedMask();
     for (uint8_t m = 0; m < kMetricCount; ++m) {
-        if (provided & (1u << m)) {
+        if ((provided & (1u << m)) || mSources.isPromoted(m)) {
             addMetric(dto, metricInfo(m).key, cur.raw[m]);
         }
     }
     addMetric(dto, "dewPoint", cur.derived.dewPoint);
     addMetric(dto, "absoluteHumidity", cur.derived.absoluteHumidity);
+    if (!cur.derived.calculatedSurfaceHumidity.isInvalid()) {
+        addMetric(dto, "calculatedSurfaceHumidity", cur.derived.calculatedSurfaceHumidity);
+    }
     addMetric(dto, "comfort", cur.derived.comfort);
     addMetric(dto, "ventilation", cur.derived.ventilation);
     addMetric(dto, "moldRisk", cur.derived.moldRisk);
     addMetric(dto, "condensationRisk", cur.derived.condensationRisk);
+    dto.moldRiskBasis = toString(cur.derived.moldRiskBasis);
+    if (!isnan(cur.derived.moldHumidity)) {
+        dto.moldDetail.present = true;
+        dto.moldDetail.humidity = cur.derived.moldHumidity;
+        dto.moldDetail.threshold = cur.derived.moldThreshold;
+        dto.moldDetail.hoursAbove = cur.derived.moldHoursAbove;
+        dto.moldDetail.persistenceHours = mConfig.thresholds.moldPersistenceHours;
+    }
 
     for (uint8_t i = 0; i < cur.warningCount && i < services::CurrentDto::kMaxWarnings; ++i) {
         services::WarningDto& w = dto.warnings[dto.warningCount++];
@@ -216,9 +243,11 @@ services::ConfigDto Business::getConfig() {
     const AppConfig::Thresholds& t = mConfig.thresholds;
     dto.thresholds.highHumidity = t.highHumidity;
     dto.thresholds.veryHighHumidity = t.veryHighHumidity;
+    dto.thresholds.lowHumidity = t.lowHumidity;
     dto.thresholds.comfortLow = t.comfortLow;
     dto.thresholds.comfortHigh = t.comfortHigh;
     dto.thresholds.moldHumidity = t.moldHumidity;
+    dto.thresholds.moldSurfaceHumidity = t.moldSurfaceHumidity;
     dto.thresholds.moldPersistenceHours = t.moldPersistenceHours;
     dto.thresholds.condensationMargin = t.condensationMargin;
     dto.thresholds.ventilationGood = t.ventilationGood;
@@ -245,6 +274,8 @@ void Business::getRemote(const RemoteDeviceVisitor& visit) {
             services::RemoteReadingDto& s = dto.sensors[dto.count++];
             s.name = d->readings[r].name;
             s.unit = d->readings[r].unit;
+            s.tag = d->readings[r].tag == RemoteSensorRegistry::kNoTag ? nullptr
+                                                                         : metricInfo(d->readings[r].tag).key;
             s.hasValue = true;
             s.value = d->readings[r].value;
         }
@@ -285,6 +316,18 @@ services::RemotePostResultDto Business::postRemote(const services::RemotePostReq
         if (!s.hasValue || !isfinite(s.value)) {
             return invalid("each sensor needs a numeric 'value'");
         }
+        // Optional tag: a metric key; at most one value per tag.
+        uint8_t tag = RemoteSensorRegistry::kNoTag;
+        if (s.tag != nullptr && s.tag[0] != '\0') {
+            tag = metricIdFromKey(s.tag, strlen(s.tag));
+            if (tag == kMetricCount) {
+                return invalid("unknown 'tag': use a metric key, e.g. surfaceTemperature or surfaceHumidity");
+            }
+            for (uint8_t j = 0; j < i; ++j) {
+                if (readings[j].tag == tag) return invalid("each 'tag' can be used by one value only");
+            }
+        }
+        readings[i].tag = tag;
         // Lengths already validated: the copies always fit.
         strncpy(readings[i].name, s.name, sizeof(readings[i].name) - 1);
         readings[i].name[sizeof(readings[i].name) - 1] = '\0';
@@ -307,6 +350,71 @@ services::RemotePostResultDto Business::postRemote(const services::RemotePostReq
         default:
             return invalid("invalid payload");
     }
+}
+
+// ---------------------------------------------------------------- promotions
+
+void Business::getPromotions(const PromotionVisitor& visit) {
+    const uint32_t now = mPlatform.nowMs();
+    const Snapshot& cur = mSnapshot.current();
+    for (uint8_t i = 0; i < RemoteMetricSources::kCount; ++i) {
+        const uint8_t m = RemoteMetricSources::metricAt(i);
+        services::PromotionDto dto;
+        dto.metric = metricInfo(m).key;
+        dto.device = mSources.deviceFor(m);
+        dto.unit = metricInfo(m).unit;
+        if (dto.device[0] != '\0') {
+            // Fresh from the registry (the snapshot may be up to 1 s old).
+            const RemoteSensorRegistry::Device* d = mRemote.findDevice(dto.device);
+            const RemoteSensorRegistry::Reading* r = d ? RemoteSensorRegistry::taggedReading(*d, m) : nullptr;
+            if (r != nullptr) {
+                dto.status = toString(mRemote.statusOf(*d, now));
+                dto.hasValue = true;
+                dto.value = r->value;
+            } else {
+                dto.status = toString(cur.raw[m].status);
+            }
+        }
+        visit(dto);
+    }
+}
+
+services::PromotionResultDto Business::promote(const services::PromotionRequestDto& req) {
+    const uint8_t m = promotableMetric(req.metric);
+    if (m == kMetricCount) {
+        return promotionResult(services::PromotionStatus::Invalid,
+                               "'metric' must be surfaceTemperature or surfaceHumidity");
+    }
+    const RemoteSensorRegistry::Device* d = mRemote.findDevice(req.device);
+    if (d == nullptr) {
+        return promotionResult(services::PromotionStatus::NotFound, "no remote device with this id");
+    }
+    if (RemoteSensorRegistry::taggedReading(*d, m) == nullptr) {
+        return promotionResult(services::PromotionStatus::NotTagged,
+                               "the device sends no value tagged with this metric");
+    }
+    RemoteMetricSources updated = mSources;
+    updated.set(m, d->id);
+    if (!mSourceStore.save(updated)) {
+        return promotionResult(services::PromotionStatus::StoreFailed, "could not save the promotion");
+    }
+    mSources = updated;
+    return promotionResult(services::PromotionStatus::Ok);
+}
+
+services::PromotionResultDto Business::demote(const char* metric) {
+    const uint8_t m = promotableMetric(metric);
+    if (m == kMetricCount) {
+        return promotionResult(services::PromotionStatus::Invalid,
+                               "'metric' must be surfaceTemperature or surfaceHumidity");
+    }
+    RemoteMetricSources updated = mSources;
+    updated.clear(m);
+    if (!mSourceStore.save(updated)) {
+        return promotionResult(services::PromotionStatus::StoreFailed, "could not save the change");
+    }
+    mSources = updated;
+    return promotionResult(services::PromotionStatus::Ok);
 }
 
 } // namespace airmonitor::domain::business

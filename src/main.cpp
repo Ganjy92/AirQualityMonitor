@@ -11,8 +11,14 @@
 //   2. rebuild the API snapshot (raw + derived + warnings)
 //   3. average readings into the history, one sample per resolution period
 //   4. keep Wi-Fi / mDNS alive and serve HTTP requests
+//
+// Without stored credentials the device starts in setup mode instead: the
+// sensors still run, but the network part is the setup page
+// (provisioning::SetupPortal). Holding the reset button (FLASH, GPIO0) for
+// 5 s erases the credentials and restarts into setup mode.
 
 #include <Arduino.h>
+#include <ESP8266WiFi.h>
 #include <LittleFS.h>
 #include <time.h>
 #include <Wire.h>
@@ -20,12 +26,20 @@
 #include "domain/business/AirQualityService.h"
 #include "domain/business/Business.h"
 #include "domain/business/HistoryService.h"
+#include "domain/business/RemoteMetricSources.h"
 #include "domain/business/RemoteSensorRegistry.h"
 #include "domain/business/SnapshotService.h"
 #include "network/WifiManager.h"
+#include "platform/EepromMetricSourceStore.h"
 #include "platform/EspPlatform.h"
 #include "platform/LoggingService.h"
 #include "platform/TimeService.h"
+#include "provisioning/CredentialStore.h"
+#include "provisioning/Credentials.h"
+#include "provisioning/PendingConnection.h"
+#include "provisioning/ResetButton.h"
+#include "provisioning/SetupPortal.h"
+#include "provisioning/StatusLed.h"
 #include "sensors/Bme280.h"
 #include "sensors/Ens160.h"
 #include "sensors/MockSensor.h"
@@ -52,33 +66,102 @@ Ens160 gEnvSensor;
 // Business layer.
 HistoryService gHistory(gConfig.historyCapacity()); // 24h @ 5 min = 288 samples
 AirQualityService gAirQuality(gConfig.thresholds);
-SnapshotService gSnapshot(gSensors, gAirQuality);
 // Values pushed by remote devices via POST /api/v1/remote.
 RemoteSensorRegistry gRemote(gConfig.staleAfterIntervals);
+// Remote devices promoted to feed the wall metrics (saved in EEPROM).
+RemoteMetricSources gSources;
+SnapshotService gSnapshot(gSensors, gAirQuality, gRemote, gSources);
 
 // Infrastructure.
 WifiManager gWifi(gLog);
 EspPlatform gPlatform(gTime, gWifi);
+platform::EepromMetricSourceStore gSourceStore(gLog);
 
 // IBusiness implementation, exposed by the HTTP server.
-Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gPlatform);
+Business gBusiness(gConfig, gSensors, gSnapshot, gHistory, gRemote, gSources, gSourceStore, gPlatform);
 server::HttpServer gHttp(80, gConfig, gBusiness);
+
+// Credentials (EEPROM sector), reset button and first-boot setup page.
+provisioning::Credentials gCredentials;
+provisioning::CredentialStore gCredentialStore(gLog);
+provisioning::ResetButton gResetButton(gConfig.resetButtonPin, gConfig.resetHoldMs, gLog);
+provisioning::StatusLed gStatusLed(gConfig.statusLedPin, gConfig.statusLedActiveLow);
+provisioning::SetupPortal* gPortal = nullptr; // created only in setup mode
+// Watches the first connection of credentials just saved from the setup page.
+provisioning::PendingConnection gPendingConnection(gConfig.firstConnectTimeoutMs);
+bool gCredentialsPending = false;
 
 #if USE_MOCK_SENSOR
 // Simulated sensor producing every metric, so the whole dashboard is alive.
 MockSensor gMockSensor("mock_env",
-                       "temperature,humidity,pressure,co2,tvoc,eco2,pm25,illuminance,mq135,surfaceTemp",
+                       "temperature,humidity,pressure,co2,tvoc,eco2,pm25,illuminance,mq135,surfaceTemperature",
                        2000);
 #endif
 
 uint32_t gLastSnapshotMs = 0;
 uint32_t gLastHistoryMs = 0;
 
+// Points the configuration to the stored credentials.
+void applyCredentials(const provisioning::Credentials& c) {
+    gConfig.ssid = c.ssid;
+    gConfig.password = c.password;
+    gConfig.hostname = c.hostname;
+    gConfig.deviceName = c.deviceName;
+    gConfig.remoteApiKey = c.apiKey;
+}
+
+// `previous`: the credentials whose first connection failed (form prefill).
+void startSetupMode(const provisioning::Credentials* previous) {
+    provisioning::SetupPortal::Options options;
+    options.defaultHostname = gConfig.hostname;
+    options.defaultDeviceName = gConfig.deviceName;
+    options.apPassword = gConfig.apPassword;
+    options.previous = previous;
+    // Heap, only in setup mode: normal operation does not pay its RAM.
+    gPortal = new provisioning::SetupPortal(options, gCredentialStore, gLog);
+    gPortal->begin();
+}
+
 void onSensorError(const char* name, const char* message) {
     gLog.warn("Sensore %s: %s", name, message);
 }
 
 // Unix time when NTP is synced, otherwise uptime seconds.
+provisioning::PendingConnection::Link linkState() {
+    using Link = provisioning::PendingConnection::Link;
+    switch (WiFi.status()) {
+        case WL_CONNECTED: return Link::Connected;
+        case WL_WRONG_PASSWORD: return Link::WrongPassword;
+        case WL_NO_SSID_AVAIL: return Link::NoNetwork;
+        case WL_CONNECT_FAILED: return Link::Refused;
+        default: return Link::Connecting;
+    }
+}
+
+// First connection of new credentials: confirm them, or go back to the
+// setup page (with the reason) when they do not work.
+void checkPendingCredentials(uint32_t now) {
+    using Result = provisioning::PendingConnection::Result;
+    using Status = provisioning::Credentials::Status;
+    const Result r = gPendingConnection.update(linkState(), now);
+    if (r == Result::Confirmed) {
+        gCredentialsPending = false;
+        gCredentials.status = Status::Confirmed;
+        gCredentialStore.save(gCredentials);
+        gWifi.setApFallbackAfterMs(gConfig.apFallbackAfterMs);
+        gLog.info("Prima connessione riuscita: credenziali confermate");
+    } else if (r == Result::Failed) {
+        gCredentials.status = Status::Failed;
+        provisioning::copyField(gCredentials.lastError, sizeof(gCredentials.lastError),
+                                gPendingConnection.reason());
+        gCredentialStore.save(gCredentials);
+        gLog.warn("Connessione a '%s' non riuscita (%s): torno alla pagina di configurazione",
+                  gCredentials.ssid, gPendingConnection.reason());
+        delay(100);
+        ESP.restart();
+    }
+}
+
 uint32_t currentTimestamp() {
     const time_t now = time(nullptr);
     return TimeService::isEpochValid(now) ? (uint32_t)now : gTime.uptimeSeconds();
@@ -147,7 +230,21 @@ void setup() {
     scanI2cBus();
     
     gTime = TimeService(millis());
+
+    // Credentials first: they give the device name and hostname.
+    gResetButton.begin();
+    // Setup mode without credentials, or when the first connection of the
+    // last saved ones failed.
+    const bool hasCredentials = gCredentialStore.load(gCredentials);
+    const bool lastAttemptFailed =
+        hasCredentials && gCredentials.status == provisioning::Credentials::Status::Failed;
+    const bool configured = hasCredentials && !lastAttemptFailed;
+    if (configured) {
+        applyCredentials(gCredentials);
+        gCredentialsPending = gCredentials.status == provisioning::Credentials::Status::Pending;
+    }
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
+    gSourceStore.load(gSources);
 
     // Filesystem with the dashboard (upload with "Upload Filesystem Image").
     const bool fsOk = LittleFS.begin();
@@ -182,17 +279,29 @@ void setup() {
     #endif
 
 
-    // Network (non-blocking: the loop starts immediately).
-    gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
-                gConfig.apFallbackAfterMs, gConfig.useMdns);
+    if (!configured) {
+        // Setup page only (the dashboard comes after setup).
+        startSetupMode(lastAttemptFailed ? &gCredentials : nullptr);
+    } else {
+        // Network (non-blocking: the loop starts immediately). While the new
+        // credentials are being tried there is no fallback access point: if
+        // they fail the device goes back to the setup page instead.
+        gWifi.begin(gConfig.hostname, gConfig.ssid, gConfig.password, gConfig.apPassword,
+                    gCredentialsPending ? UINT32_MAX : gConfig.apFallbackAfterMs, gConfig.useMdns);
+        if (gCredentialsPending) {
+            gPendingConnection.start(millis());
+            gLog.info("Prima connessione con le nuove credenziali: %lu s per riuscire",
+                      (unsigned long)(gConfig.firstConnectTimeoutMs / 1000u));
+        }
 
 #if USE_NTP
-    // SNTP runs in the background and re-syncs periodically on its own.
-    configTime(gConfig.timezone, gConfig.ntpServer);
+        // SNTP runs in the background and re-syncs periodically on its own.
+        configTime(gConfig.timezone, gConfig.ntpServer);
 #endif
 
-    gHttp.begin();
-    gLog.info("Server HTTP avviato sulla porta 80");
+        gHttp.begin();
+        gLog.info("Server HTTP avviato sulla porta 80");
+    }
 
     const uint32_t now = millis();
     gLastSnapshotMs = now;
@@ -220,7 +329,27 @@ void loop() {
         gHistory.commit(currentTimestamp());
     }
 
-    // 4. Network + HTTP.
-    gWifi.update(now);
-    gHttp.handleClient();
+    // 4. Network + HTTP (or the setup page).
+    if (gPortal != nullptr) {
+        gPortal->update(now);
+    } else {
+        gWifi.update(now);
+        gHttp.handleClient();
+        if (gCredentialsPending) {
+            checkPendingCredentials(now);
+        }
+    }
+
+    // 5. Reset button: held for 5 s erases the credentials; the LED blinks
+    //    5 times to confirm, then the device restarts once it is released.
+    if (gResetButton.update(now)) {
+        gLog.warn("Tasto reset tenuto premuto: cancello le credenziali");
+        if (gCredentialStore.clear()) {
+            gStatusLed.blink(5);
+            gLog.warn("Credenziali cancellate: rilascia il tasto, riavvio in modalita' configurazione");
+            gResetButton.waitForRelease(10000);
+            delay(100);
+            ESP.restart();
+        }
+    }
 }

@@ -5,6 +5,8 @@
 #include <string.h>
 #include <unity.h>
 
+#include <string>
+
 #include "AppConfig.h"
 #include "domain/business/AirQualityService.h"
 #include "domain/business/Business.h"
@@ -12,12 +14,18 @@
 #include "domain/business/HistoryService.h"
 #include "domain/business/Measurements.h"
 #include "domain/business/MetricValue.h"
+#include "domain/business/RemoteMetricSources.h"
 #include "domain/business/RemoteSensorRegistry.h"
 #include "domain/business/SnapshotService.h"
+#include "platform/MetricSourcesJson.h"
 #include "platform/TimeService.h"
 #include "sensors/MockSensor.h"
 #include "sensors/SensorManager.h"
 #include "server/JsonMapper.h"
+#include "provisioning/Credentials.h"
+#include "provisioning/CredentialsJson.h"
+#include "provisioning/LongPressDetector.h"
+#include "provisioning/PendingConnection.h"
 
 using namespace airmonitor;
 using namespace airmonitor::domain::business;
@@ -197,7 +205,7 @@ void test_millis_rollover() {
 // ---------------------------------------------------------------- services
 
 void test_sensor_manager_and_air_quality() {
-    MockSensor mock("mock", "temperature,humidity,co2,surfaceTemp", 1000);
+    MockSensor mock("mock", "temperature,humidity,co2,surfaceTemperature", 1000);
     TEST_ASSERT_TRUE(mock.initialize());
 
     SensorManager sensors(5000, 3);
@@ -221,7 +229,7 @@ void test_sensor_manager_and_air_quality() {
     in[kTemperature].set(20.0f, MetricStatus::Valid);
     in[kHumidity].set(85.0f, MetricStatus::Valid);
     in[kCo2].set(1500.0f, MetricStatus::Valid);
-    in[kSurfaceTemp].set(10.0f, MetricStatus::Valid);
+    in[kSurfaceTemperature].set(10.0f, MetricStatus::Valid);
 
     DerivedMetrics d = aq.compute(in, 0);
     TEST_ASSERT_TRUE(d.dewPoint.isValid());
@@ -231,6 +239,10 @@ void test_sensor_manager_and_air_quality() {
 
     d = aq.compute(in, 7u * 3600000u); // 7 hours later, still humid
     TEST_ASSERT_EQUAL_FLOAT(2.0f, d.moldRisk.value);
+    // Inputs of the mold risk, shown on the dashboard.
+    TEST_ASSERT_EQUAL_FLOAT(config.thresholds.moldSurfaceHumidity, d.moldThreshold);
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, d.moldHumidity); // wall below dew point: capped
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 7.0f, d.moldHoursAbove);
 
     Warning w[8];
     const uint8_t n = aq.warnings(in, d, w, 8);
@@ -344,6 +356,20 @@ class FakePlatform : public IPlatform {
     }
 };
 
+// IMetricSourceStore fake: remembers the last save, can be made to fail.
+class FakeSourceStore : public IMetricSourceStore {
+  public:
+    bool fail = false;
+    int saves = 0;
+    RemoteMetricSources saved;
+    bool save(const RemoteMetricSources& s) override {
+        if (fail) return false;
+        ++saves;
+        saved = s;
+        return true;
+    }
+};
+
 // Everything Business needs, wired as in main.cpp.
 struct BusinessFixture {
     AppConfig config;
@@ -351,10 +377,12 @@ struct BusinessFixture {
     MockSensor mock{"mock", "temperature,humidity", 1000};
     HistoryService history{288};
     AirQualityService airQuality{config.thresholds};
-    SnapshotService snapshot{sensors, airQuality};
     RemoteSensorRegistry remote{3};
+    RemoteMetricSources sources;
+    FakeSourceStore sourceStore;
+    SnapshotService snapshot{sensors, airQuality, remote, sources};
     FakePlatform platform;
-    Business business{config, sensors, snapshot, history, remote, platform};
+    Business business{config, sensors, snapshot, history, remote, sources, sourceStore, platform};
 
     BusinessFixture() {
         mock.initialize();
@@ -591,6 +619,533 @@ void test_json_write() {
     TEST_ASSERT_EQUAL_UINT32(0, json::writeHistorySample(s, buf, 8)); // too small
 }
 
+
+// ---------------------------------------------------------------- provisioning
+
+namespace prov = airmonitor::provisioning;
+
+static prov::Credentials validCredentials() {
+    prov::Credentials c;
+    prov::copyField(c.ssid, sizeof(c.ssid), "CasaWiFi");
+    prov::copyField(c.password, sizeof(c.password), "password123");
+    prov::copyField(c.hostname, sizeof(c.hostname), "airmonitor");
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "Soggiorno");
+    return c;
+}
+
+static bool isValid(prov::Credentials c, const char* expectedField = nullptr) {
+    const char* field = nullptr;
+    const char* error = "";
+    const bool ok = prov::validate(c, field, error);
+    if (!ok && expectedField != nullptr) TEST_ASSERT_EQUAL_STRING(expectedField, field);
+    return ok;
+}
+
+void test_credentials_validation() {
+    TEST_ASSERT_TRUE(isValid(validCredentials()));
+
+    // Open network: empty password is fine; 1-7 characters is not.
+    prov::Credentials c = validCredentials();
+    c.password[0] = '\0';
+    TEST_ASSERT_TRUE(isValid(c));
+    prov::copyField(c.password, sizeof(c.password), "short");
+    TEST_ASSERT_FALSE(isValid(c, "password"));
+    prov::copyField(c.password, sizeof(c.password), std::string(63, 'x').c_str());
+    TEST_ASSERT_TRUE(isValid(c));
+
+    c = validCredentials();
+    c.ssid[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "ssid"));
+
+    // Hostname: normalized to lowercase, letters/digits/'-' only, no '-' at the ends.
+    c = validCredentials();
+    prov::copyField(c.hostname, sizeof(c.hostname), "Air-Monitor2");
+    const char* field = nullptr;
+    const char* error = "";
+    TEST_ASSERT_TRUE(prov::validate(c, field, error));
+    TEST_ASSERT_EQUAL_STRING("air-monitor2", c.hostname);
+    const char* badHosts[] = {"", "-air", "air-", "air monitor", "air.local", "air_monitor"};
+    for (const char* h : badHosts) {
+        c = validCredentials();
+        prov::copyField(c.hostname, sizeof(c.hostname), h);
+        TEST_ASSERT_FALSE_MESSAGE(isValid(c, "hostname"), h);
+    }
+
+    // Device name: required, UTF-8 allowed, no control characters.
+    c = validCredentials();
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "Cantina \xC2\xB0" "C");
+    TEST_ASSERT_TRUE(isValid(c));
+    c.deviceName[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "deviceName"));
+    prov::copyField(c.deviceName, sizeof(c.deviceName), "a\nb");
+    TEST_ASSERT_FALSE(isValid(c, "deviceName"));
+
+    // API key: optional, printable ASCII without spaces.
+    c = validCredentials();
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "0123abcdEF-_.");
+    TEST_ASSERT_TRUE(isValid(c));
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "with space");
+    TEST_ASSERT_FALSE(isValid(c, "apiKey"));
+
+    // copyField truncates and reports it.
+    char small[4];
+    TEST_ASSERT_TRUE(prov::copyField(small, sizeof(small), "abc"));
+    TEST_ASSERT_FALSE(prov::copyField(small, sizeof(small), "abcd"));
+    TEST_ASSERT_EQUAL_STRING("abc", small);
+}
+
+void test_credentials_json() {
+    prov::Credentials c = validCredentials();
+    prov::copyField(c.password, sizeof(c.password), "p\"a\\ss word!");
+    prov::copyField(c.apiKey, sizeof(c.apiKey), "key-1");
+
+    char buf[512];
+    const size_t len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(len > 0);
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"v\":1"));
+
+    prov::Credentials back;
+    const char* error = "";
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_EQUAL_STRING(c.ssid, back.ssid);
+    TEST_ASSERT_EQUAL_STRING(c.password, back.password);
+    TEST_ASSERT_EQUAL_STRING(c.hostname, back.hostname);
+    TEST_ASSERT_EQUAL_STRING(c.deviceName, back.deviceName);
+    TEST_ASSERT_EQUAL_STRING(c.apiKey, back.apiKey);
+
+    // Too small a buffer: nothing written.
+    TEST_ASSERT_EQUAL(0, prov::json::write(c, buf, 20));
+
+    // Missing fields read as "", wrong types and too long strings fail.
+    const char* partial = "{\"ssid\":\"x\"}";
+    TEST_ASSERT_TRUE(prov::json::read(partial, strlen(partial), back, error));
+    TEST_ASSERT_EQUAL_STRING("", back.password);
+    const char* wrongType = "{\"ssid\":5}";
+    TEST_ASSERT_FALSE(prov::json::read(wrongType, strlen(wrongType), back, error));
+    const std::string longSsid = "{\"ssid\":\"" + std::string(33, 'a') + "\"}";
+    TEST_ASSERT_FALSE(prov::json::read(longSsid.c_str(), longSsid.size(), back, error));
+    TEST_ASSERT_FALSE(prov::json::read("not json", 8, back, error));
+    TEST_ASSERT_FALSE(prov::json::read("[1]", 3, back, error));
+}
+
+void test_long_press_detector() {
+    using Event = prov::LongPressDetector::Event;
+    prov::LongPressDetector d(5000, 50);
+
+    TEST_ASSERT_TRUE(d.update(false, 0) == Event::None);
+
+    // Bounces shorter than the debounce time are ignored.
+    TEST_ASSERT_TRUE(d.update(true, 100) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 120) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 400) == Event::None);
+
+    // Press, release before 5 s: no long press.
+    TEST_ASSERT_TRUE(d.update(true, 1000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 1050) == Event::Pressed);
+    TEST_ASSERT_TRUE(d.update(true, 5900) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 5950) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 6000) == Event::Released);
+
+    // Held: the long press fires once, 5 s after the press began.
+    TEST_ASSERT_TRUE(d.update(true, 10000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 10050) == Event::Pressed);
+    TEST_ASSERT_TRUE(d.update(true, 14999) == Event::None);
+    TEST_ASSERT_TRUE(d.update(true, 15000) == Event::LongPress);
+    TEST_ASSERT_TRUE(d.update(true, 20000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 21000) == Event::None);
+    TEST_ASSERT_TRUE(d.update(false, 21050) == Event::Released);
+
+    // millis() rollover while held.
+    prov::LongPressDetector r(5000, 50);
+    TEST_ASSERT_TRUE(r.update(true, 0xFFFFF000u) == Event::None);
+    TEST_ASSERT_TRUE(r.update(true, 0xFFFFF040u) == Event::Pressed);
+    TEST_ASSERT_TRUE(r.update(true, 0x00000100u) == Event::None);
+    TEST_ASSERT_TRUE(r.update(true, 0x00000388u) == Event::LongPress);
+}
+
+
+void test_pending_connection() {
+    using Link = prov::PendingConnection::Link;
+    using Result = prov::PendingConnection::Result;
+
+    // Not started: nothing happens.
+    prov::PendingConnection idle(30000);
+    TEST_ASSERT_TRUE(idle.update(Link::Connected, 100) == Result::Wait);
+
+    // Connects within the time: confirmed once.
+    prov::PendingConnection ok(30000);
+    ok.start(1000);
+    TEST_ASSERT_TRUE(ok.update(Link::Connecting, 5000) == Result::Wait);
+    TEST_ASSERT_TRUE(ok.update(Link::Connected, 8000) == Result::Confirmed);
+    TEST_ASSERT_TRUE(ok.update(Link::Connected, 9000) == Result::Wait);
+
+    // Wrong password: fails at once.
+    prov::PendingConnection pwd(30000);
+    pwd.start(0);
+    TEST_ASSERT_TRUE(pwd.update(Link::WrongPassword, 2000) == Result::Failed);
+    TEST_ASSERT_EQUAL_STRING("password errata", pwd.reason());
+    TEST_ASSERT_TRUE(pwd.update(Link::WrongPassword, 3000) == Result::Wait);
+
+    // Network not found, then back to "connecting" while retrying: the
+    // timeout reports the last real problem.
+    prov::PendingConnection noNet(30000);
+    noNet.start(0);
+    TEST_ASSERT_TRUE(noNet.update(Link::NoNetwork, 5000) == Result::Wait);
+    TEST_ASSERT_TRUE(noNet.update(Link::Connecting, 29999) == Result::Wait);
+    TEST_ASSERT_TRUE(noNet.update(Link::Connecting, 30000) == Result::Failed);
+    TEST_ASSERT_NOT_NULL(strstr(noNet.reason(), "rete non trovata"));
+
+    // No answer at all.
+    prov::PendingConnection silent(30000);
+    silent.start(0xFFFFF000u); // across the millis() rollover
+    TEST_ASSERT_TRUE(silent.update(Link::Connecting, 0x00005000u) == Result::Wait);
+    TEST_ASSERT_TRUE(silent.update(Link::Connecting, 0x00006530u) == Result::Failed);
+    TEST_ASSERT_EQUAL_STRING("nessuna risposta dalla rete", silent.reason());
+
+    // Refused.
+    prov::PendingConnection refused(1000);
+    refused.start(0);
+    refused.update(Link::Refused, 500);
+    TEST_ASSERT_TRUE(refused.update(Link::Connecting, 1000) == Result::Failed);
+    TEST_ASSERT_NOT_NULL(strstr(refused.reason(), "rifiutata"));
+}
+
+void test_credentials_status_json() {
+    using Status = prov::Credentials::Status;
+    prov::Credentials c = validCredentials();
+    char buf[700];
+    prov::Credentials back;
+    const char* error = "";
+
+    // Default and round trip of each status, with the error text.
+    TEST_ASSERT_TRUE(c.status == Status::Confirmed);
+    c.status = Status::Pending;
+    size_t len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"status\":\"pending\""));
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Pending);
+
+    c.status = Status::Failed;
+    prov::copyField(c.lastError, sizeof(c.lastError), "password errata");
+    len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Failed);
+    TEST_ASSERT_EQUAL_STRING("password errata", back.lastError);
+
+    // Credentials saved by older firmware (no "status"): confirmed.
+    const char* old = "{\"v\":1,\"ssid\":\"x\"}";
+    TEST_ASSERT_TRUE(prov::json::read(old, strlen(old), back, error));
+    TEST_ASSERT_TRUE(back.status == Status::Confirmed);
+    TEST_ASSERT_EQUAL_STRING("", back.lastError);
+}
+
+// ---------------------------------------------------------------- wall surface
+
+void test_surface_humidity_formula() {
+    // Same temperature: same relative humidity.
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 60.0f, metrics::surfaceRelativeHumidity(20.0f, 60.0f, 20.0f));
+    // 20 C / 60 % air on a 14 C wall: about 87 % at the surface.
+    TEST_ASSERT_FLOAT_WITHIN(1.0f, 87.0f, metrics::surfaceRelativeHumidity(20.0f, 60.0f, 14.0f));
+    // Wall below the dew point: capped at 100 %.
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, metrics::surfaceRelativeHumidity(20.0f, 60.0f, 5.0f));
+}
+
+void test_mold_risk_basis() {
+    AppConfig config;
+    AirQualityService aq(config.thresholds);
+
+    // Room air only: 60 % is below the room threshold.
+    Measurements in;
+    in[kTemperature].set(20.0f, MetricStatus::Valid);
+    in[kHumidity].set(60.0f, MetricStatus::Valid);
+    DerivedMetrics d = aq.compute(in, 0);
+    TEST_ASSERT_TRUE(d.moldRiskBasis == MoldRiskBasis::Room);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, d.moldRisk.value);
+    TEST_ASSERT_TRUE(d.calculatedSurfaceHumidity.isInvalid());
+
+    // Cold wall: about 87 % at the surface, above the 80 % surface threshold.
+    in[kSurfaceTemperature].set(14.0f, MetricStatus::Valid);
+    d = aq.compute(in, 1000);
+    TEST_ASSERT_TRUE(d.moldRiskBasis == MoldRiskBasis::SurfaceCalculated);
+    TEST_ASSERT_TRUE(d.calculatedSurfaceHumidity.isValid());
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, d.moldRisk.value); // just started
+    d = aq.compute(in, 1000 + 7u * 3600000u);
+    TEST_ASSERT_EQUAL_FLOAT(2.0f, d.moldRisk.value); // persistent
+
+    // Measured surface humidity wins; the basis change restarts the timer.
+    in[kSurfaceHumidity].set(90.0f, MetricStatus::Valid);
+    d = aq.compute(in, 2000 + 7u * 3600000u);
+    TEST_ASSERT_TRUE(d.moldRiskBasis == MoldRiskBasis::SurfaceMeasured);
+    TEST_ASSERT_TRUE(d.calculatedSurfaceHumidity.isInvalid());
+    TEST_ASSERT_EQUAL_FLOAT(1.0f, d.moldRisk.value);
+
+    // Dry wall: no risk.
+    in[kSurfaceHumidity].set(70.0f, MetricStatus::Valid);
+    d = aq.compute(in, 3000 + 7u * 3600000u);
+    TEST_ASSERT_EQUAL_FLOAT(0.0f, d.moldRisk.value);
+    TEST_ASSERT_EQUAL_STRING("surfaceMeasured", toString(d.moldRiskBasis));
+}
+
+static RemoteSensorRegistry::Reading tagged(const char* name, float value, const char* unit, uint8_t tag) {
+    RemoteSensorRegistry::Reading r = reading(name, value, unit);
+    r.tag = tag;
+    return r;
+}
+
+void test_remote_metric_sources() {
+    TEST_ASSERT_TRUE(RemoteMetricSources::isPromotable(kSurfaceTemperature));
+    TEST_ASSERT_TRUE(RemoteMetricSources::isPromotable(kSurfaceHumidity));
+    TEST_ASSERT_FALSE(RemoteMetricSources::isPromotable(kTemperature));
+    TEST_ASSERT_EQUAL_UINT8(kMetricCount, RemoteMetricSources::metricAt(RemoteMetricSources::kCount));
+
+    RemoteMetricSources src;
+    TEST_ASSERT_FALSE(src.isPromoted(kSurfaceTemperature));
+    TEST_ASSERT_FALSE(src.set(kTemperature, "muro"));      // not promotable
+    TEST_ASSERT_FALSE(src.set(kSurfaceTemperature, "a b")); // invalid id
+    TEST_ASSERT_TRUE(src.set(kSurfaceTemperature, "muro"));
+    TEST_ASSERT_EQUAL_STRING("muro", src.deviceFor(kSurfaceTemperature));
+    TEST_ASSERT_EQUAL_STRING("", src.deviceFor(kSurfaceHumidity));
+
+    // Promoted device not seen yet: invalid.
+    RemoteSensorRegistry reg(3);
+    Measurements m;
+    m[kSurfaceTemperature].set(99.0f, MetricStatus::Valid); // a local value is overridden
+    src.apply(reg, m, 0);
+    TEST_ASSERT_TRUE(m[kSurfaceTemperature].isInvalid());
+
+    // Device with a value tagged surfaceTemperature: valid, then stale.
+    RemoteSensorRegistry::Reading r[2] = {reading("Batteria", 3.9f, "V"),
+                                           tagged("Muro", 13.5f, "C", kSurfaceTemperature)};
+    TEST_ASSERT_TRUE(reg.update("muro", r, 2, 60000, 0) == RemoteSensorRegistry::UpdateResult::Ok);
+    src.apply(reg, m, 1000);
+    TEST_ASSERT_TRUE(m[kSurfaceTemperature].isValid());
+    TEST_ASSERT_EQUAL_FLOAT(13.5f, m[kSurfaceTemperature].value);
+    TEST_ASSERT_EQUAL_STRING("°C", m[kSurfaceTemperature].unit);
+    TEST_ASSERT_TRUE(m[kSurfaceHumidity].isInvalid()); // not promoted: untouched
+    src.apply(reg, m, 4u * 60000u);
+    TEST_ASSERT_TRUE(m[kSurfaceTemperature].status == MetricStatus::Stale);
+
+    // The device stops tagging the value: invalid.
+    RemoteSensorRegistry::Reading plain[1] = {reading("Muro", 13.0f, "C")};
+    reg.update("muro", plain, 1, 60000, 5000);
+    src.apply(reg, m, 5000);
+    TEST_ASSERT_TRUE(m[kSurfaceTemperature].isInvalid());
+
+    src.clear(kSurfaceTemperature);
+    TEST_ASSERT_FALSE(src.isPromoted(kSurfaceTemperature));
+
+    // Lookup helpers.
+    TEST_ASSERT_NOT_NULL(reg.findDevice("muro"));
+    TEST_ASSERT_NULL(reg.findDevice("altro"));
+    TEST_ASSERT_NULL(reg.findDevice(nullptr));
+}
+
+void test_metric_sources_json() {
+    RemoteMetricSources src;
+    src.set(kSurfaceTemperature, "sonda-muro");
+    char buf[128];
+    const size_t n = platform::sourcesjson::write(src, buf, sizeof(buf));
+    TEST_ASSERT_TRUE(n > 0);
+    TEST_ASSERT_EQUAL_STRING("{\"v\":1,\"surfaceTemperature\":\"sonda-muro\",\"surfaceHumidity\":\"\"}", buf);
+    TEST_ASSERT_EQUAL_UINT32(0, platform::sourcesjson::write(src, buf, 10)); // too small
+
+    RemoteMetricSources back;
+    TEST_ASSERT_TRUE(platform::sourcesjson::read(buf, n, back));
+    TEST_ASSERT_EQUAL_STRING("sonda-muro", back.deviceFor(kSurfaceTemperature));
+    TEST_ASSERT_FALSE(back.isPromoted(kSurfaceHumidity));
+
+    const char* badId = "{\"v\":1,\"surfaceTemperature\":\"bad id\",\"surfaceHumidity\":\"h1\"}";
+    RemoteMetricSources partial;
+    TEST_ASSERT_TRUE(platform::sourcesjson::read(badId, strlen(badId), partial));
+    TEST_ASSERT_FALSE(partial.isPromoted(kSurfaceTemperature));
+    TEST_ASSERT_EQUAL_STRING("h1", partial.deviceFor(kSurfaceHumidity));
+
+    RemoteMetricSources untouched;
+    untouched.set(kSurfaceHumidity, "keep");
+    const char* wrongVersion = "{\"v\":2}";
+    TEST_ASSERT_FALSE(platform::sourcesjson::read(wrongVersion, strlen(wrongVersion), untouched));
+    TEST_ASSERT_FALSE(platform::sourcesjson::read("[]", 2, untouched));
+    TEST_ASSERT_EQUAL_STRING("keep", untouched.deviceFor(kSurfaceHumidity));
+}
+
+static dto::RemotePostRequestDto wallRequest() {
+    dto::RemotePostRequestDto r = validRequest();
+    r.device = "muro";
+    r.sensorsInPayload = 2;
+    r.count = 2;
+    r.sensors[0].name = "Temperatura muro";
+    r.sensors[0].value = 13.0f;
+    r.sensors[0].tag = "surfaceTemperature";
+    r.sensors[1].name = "Umidita muro";
+    r.sensors[1].unit = "%";
+    r.sensors[1].hasValue = true;
+    r.sensors[1].value = 88.0f;
+    r.sensors[1].tag = "surfaceHumidity";
+    return r;
+}
+
+void test_business_remote_tags() {
+    BusinessFixture f;
+
+    TEST_ASSERT_TRUE(f.business.postRemote(wallRequest()).status == dto::RemotePostStatus::Ok);
+    TEST_ASSERT_EQUAL_UINT8(kSurfaceTemperature, f.remote.deviceAt(0)->readings[0].tag);
+    TEST_ASSERT_EQUAL_UINT8(kSurfaceHumidity, f.remote.deviceAt(0)->readings[1].tag);
+
+    dto::RemotePostRequestDto r = wallRequest();
+    r.sensors[1].tag = "wallTemp"; // unknown metric key
+    dto::RemotePostResultDto bad = f.business.postRemote(r);
+    TEST_ASSERT_TRUE(bad.status == dto::RemotePostStatus::Invalid);
+    TEST_ASSERT_NOT_NULL(strstr(bad.error, "tag"));
+
+    r = wallRequest();
+    r.sensors[1].tag = "surfaceTemperature"; // same tag twice
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Invalid);
+
+    r = wallRequest();
+    r.sensors[1].tag = ""; // empty = no tag
+    TEST_ASSERT_TRUE(f.business.postRemote(r).status == dto::RemotePostStatus::Ok);
+    TEST_ASSERT_EQUAL_UINT8(RemoteSensorRegistry::kNoTag, f.remote.deviceAt(0)->readings[1].tag);
+
+    // GET /remote shows the tag (metric key), none for untagged values.
+    const char* tags[2] = {nullptr, nullptr};
+    f.business.getRemote([&tags](const dto::RemoteDeviceDto& d) {
+        tags[0] = d.sensors[0].tag;
+        tags[1] = d.sensors[1].tag;
+    });
+    TEST_ASSERT_EQUAL_STRING("surfaceTemperature", tags[0]);
+    TEST_ASSERT_NULL(tags[1]);
+}
+
+void test_business_promotions() {
+    BusinessFixture f;
+    f.business.postRemote(validRequest()); // "balcone": no tags
+    f.business.postRemote(wallRequest());  // "muro": both tags
+
+    dto::PromotionRequestDto req;
+    req.metric = "temperature";
+    req.device = "muro";
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::Invalid);
+    req.metric = nullptr;
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::Invalid);
+    req.metric = "surfaceTemperature";
+    req.device = "nessuno";
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::NotFound);
+    req.device = "balcone";
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::NotTagged);
+    TEST_ASSERT_EQUAL_INT(0, f.sourceStore.saves);
+
+    // Save failure: nothing changes.
+    req.device = "muro";
+    f.sourceStore.fail = true;
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::StoreFailed);
+    TEST_ASSERT_FALSE(f.sources.isPromoted(kSurfaceTemperature));
+    f.sourceStore.fail = false;
+
+    TEST_ASSERT_TRUE(f.business.promote(req).status == dto::PromotionStatus::Ok);
+    TEST_ASSERT_EQUAL_STRING("muro", f.sources.deviceFor(kSurfaceTemperature));
+    TEST_ASSERT_EQUAL_STRING("muro", f.sourceStore.saved.deviceFor(kSurfaceTemperature));
+
+    // Listed with the live value.
+    int count = 0;
+    bool sawTemp = false;
+    f.business.getPromotions([&](const dto::PromotionDto& p) {
+        ++count;
+        if (strcmp(p.metric, "surfaceTemperature") == 0) {
+            sawTemp = true;
+            TEST_ASSERT_EQUAL_STRING("muro", p.device);
+            TEST_ASSERT_TRUE(p.hasValue);
+            TEST_ASSERT_EQUAL_FLOAT(13.0f, p.value);
+            TEST_ASSERT_EQUAL_STRING("valid", p.status);
+        } else {
+            TEST_ASSERT_EQUAL_STRING("", p.device);
+            TEST_ASSERT_FALSE(p.hasValue);
+        }
+    });
+    TEST_ASSERT_EQUAL_INT(2, count);
+    TEST_ASSERT_TRUE(sawTemp);
+
+    // The promoted value reaches the snapshot and /current, with the basis.
+    f.platform.now = 1000;
+    f.sensors.poll(1000);
+    f.snapshot.update(1000);
+    TEST_ASSERT_EQUAL_FLOAT(13.0f, f.snapshot.current().raw[kSurfaceTemperature].value);
+    dto::CurrentDto cur = f.business.getCurrent();
+    bool hasSurface = false;
+    bool hasCalculated = false;
+    for (uint8_t i = 0; i < cur.metricCount; ++i) {
+        if (strcmp(cur.metrics[i].key, "surfaceTemperature") == 0) hasSurface = true;
+        if (strcmp(cur.metrics[i].key, "calculatedSurfaceHumidity") == 0) hasCalculated = true;
+    }
+    TEST_ASSERT_TRUE(hasSurface);
+    TEST_ASSERT_TRUE(hasCalculated); // surface humidity not promoted: calculated
+    TEST_ASSERT_EQUAL_STRING("surfaceCalculated", cur.moldRiskBasis);
+    TEST_ASSERT_TRUE(cur.moldDetail.present);
+    TEST_ASSERT_EQUAL_FLOAT(80.0f, cur.moldDetail.threshold);
+
+    // Demote: back to the room basis.
+    TEST_ASSERT_TRUE(f.business.demote("surfaceTemperature").status == dto::PromotionStatus::Ok);
+    TEST_ASSERT_FALSE(f.sources.isPromoted(kSurfaceTemperature));
+    TEST_ASSERT_TRUE(f.business.demote("co2").status == dto::PromotionStatus::Invalid);
+    f.snapshot.update(2000);
+    TEST_ASSERT_EQUAL_STRING("room", f.business.getCurrent().moldRiskBasis);
+}
+
+void test_json_tags_and_promotions() {
+    JsonDocument doc;
+    dto::RemotePostRequestDto r;
+    const char* error = "";
+    const char* body =
+        "{\"device\":\"muro\",\"sensors\":[{\"name\":\"T\",\"unit\":\"C\",\"value\":12,\"tag\":\"surfaceTemperature\"},"
+        "{\"name\":\"B\",\"unit\":\"V\",\"value\":3.9},{\"name\":\"X\",\"unit\":\"\",\"value\":1,\"tag\":5}]}";
+    TEST_ASSERT_TRUE(json::readRemotePost(body, strlen(body), doc, r, error));
+    TEST_ASSERT_EQUAL_STRING("surfaceTemperature", r.sensors[0].tag);
+    TEST_ASSERT_NULL(r.sensors[1].tag);
+    TEST_ASSERT_NULL(r.sensors[2].tag); // not a string: ignored
+
+    JsonDocument pdoc;
+    dto::PromotionRequestDto p;
+    const char* pbody = "{\"metric\":\"surfaceHumidity\",\"device\":\"muro\"}";
+    TEST_ASSERT_TRUE(json::readPromotion(pbody, strlen(pbody), pdoc, p, error));
+    TEST_ASSERT_EQUAL_STRING("surfaceHumidity", p.metric);
+    TEST_ASSERT_EQUAL_STRING("muro", p.device);
+    TEST_ASSERT_FALSE(json::readPromotion("nope", 4, pdoc, p, error));
+
+    // Promotion list item: null device and value when not promoted.
+    JsonDocument out;
+    dto::PromotionDto none;
+    none.metric = "surfaceHumidity";
+    none.unit = "%";
+    json::write(none, out.to<JsonObject>());
+    TEST_ASSERT_TRUE(out["device"].isNull());
+    TEST_ASSERT_TRUE(out["value"].isNull());
+    TEST_ASSERT_EQUAL_STRING("surfaceHumidity", out["metric"].as<const char*>());
+
+    // Remote device: "tag" only on tagged values.
+    dto::RemoteDeviceDto d;
+    d.device = "muro";
+    d.status = "valid";
+    d.count = 2;
+    d.sensors[0].name = "T";
+    d.sensors[0].unit = "C";
+    d.sensors[0].value = 12.0f;
+    d.sensors[0].tag = "surfaceTemperature";
+    d.sensors[1].name = "B";
+    d.sensors[1].unit = "V";
+    d.sensors[1].value = 3.9f;
+    JsonDocument dev;
+    json::write(d, dev.to<JsonObject>());
+    TEST_ASSERT_EQUAL_STRING("surfaceTemperature", dev["sensors"][0]["tag"].as<const char*>());
+    TEST_ASSERT_FALSE(dev["sensors"][1]["tag"].is<const char*>());
+
+    // Errors.
+    JsonDocument err;
+    dto::PromotionResultDto res;
+    res.status = dto::PromotionStatus::NotTagged;
+    res.error = "no tag";
+    json::write(res, err);
+    TEST_ASSERT_EQUAL_STRING("no tag", err["error"].as<const char*>());
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
     RUN_TEST(test_dew_point);
@@ -611,5 +1166,17 @@ int main(int, char**) {
     RUN_TEST(test_business_history);
     RUN_TEST(test_json_read_remote_post);
     RUN_TEST(test_json_write);
+    RUN_TEST(test_credentials_validation);
+    RUN_TEST(test_credentials_json);
+    RUN_TEST(test_long_press_detector);
+    RUN_TEST(test_pending_connection);
+    RUN_TEST(test_credentials_status_json);
+    RUN_TEST(test_surface_humidity_formula);
+    RUN_TEST(test_mold_risk_basis);
+    RUN_TEST(test_remote_metric_sources);
+    RUN_TEST(test_metric_sources_json);
+    RUN_TEST(test_business_remote_tags);
+    RUN_TEST(test_business_promotions);
+    RUN_TEST(test_json_tags_and_promotions);
     return UNITY_END();
 }

@@ -58,7 +58,9 @@ bool MockSensor::readOnce() {
     mValues[kIlluminance] = 50.0f + 700.0f * wave(t * 0.1f);
     mValues[kMq135] = 10.0f + 40.0f * wave(t * 0.2f);
     // Cold wall: a few degrees below the air temperature.
-    mValues[kSurfaceTemp] = mValues[kTemperature] - 8.0f + 3.0f * sinf(t * 0.05f);
+    mValues[kSurfaceTemperature] = mValues[kTemperature] - 8.0f + 3.0f * sinf(t * 0.05f);
+    mValues[kSurfaceHumidity] = mValues[kHumidity] + 15.0f + 5.0f * sinf(t * 0.07f);
+    if (mValues[kSurfaceHumidity] > 100.0f) mValues[kSurfaceHumidity] = 100.0f;
 
     mStatus = MetricStatus::Valid;
     mLastError = "";
