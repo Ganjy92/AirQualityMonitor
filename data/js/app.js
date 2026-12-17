@@ -124,22 +124,75 @@ function statusBadge(status) {
     return '<span class="status-badge status-invalid ms-auto">n/d</span>';
 }
 
-function renderCards(current, remote, promotions) {
-    const container = document.getElementById("metric-cards");
-    container.innerHTML = "";
-    if (current && current.metrics) renderLocalCards(container, current);
-    if (remote && remote.devices) renderRemoteCards(container, remote, promotions);
+// ---- Overview cards --------------------------------------------------------
+// Every card has an id ("local:<metric>" or "remote:<device>:<name>"). The
+// order chosen by dragging is kept in this browser (localStorage), so it costs
+// nothing on the device.
+
+const ORDER_KEY = "airmonitor-card-order";
+
+function loadOrder() {
+    try {
+        const o = JSON.parse(localStorage.getItem(ORDER_KEY));
+        return Array.isArray(o) ? o : [];
+    } catch (e) {
+        return [];
+    }
 }
 
-function renderLocalCards(container, current) {
+function saveOrder(container) {
+    const shown = [...container.children].map((c) => c.dataset.cardId);
+    // Cards not shown now (e.g. a remote device offline) keep their place at the end.
+    const hidden = loadOrder().filter((id) => !shown.includes(id));
+    try { localStorage.setItem(ORDER_KEY, JSON.stringify(shown.concat(hidden))); } catch (e) { /* ignore */ }
+    updateResetButton();
+}
+
+function updateResetButton() {
+    document.getElementById("layout-reset").classList.toggle("d-none", loadOrder().length === 0);
+}
+
+function renderCards(current, remote, promotions) {
+    const container = document.getElementById("metric-cards");
+    const cards = [];
+    if (current && current.metrics) cards.push(...localCards(current));
+    if (remote && remote.devices) cards.push(...remoteCards(remote, promotions));
+
+    // Saved order first, new cards after them in their default order.
+    const order = loadOrder();
+    const rank = (c, i) => {
+        const r = order.indexOf(c.dataset.cardId);
+        return r < 0 ? order.length + i : r;
+    };
+    const ranked = cards.map((c, i) => [rank(c, i), c]).sort((a, b) => a[0] - b[0]);
+    container.replaceChildren(...ranked.map((x) => x[1]));
+    updateResetButton();
+}
+
+function cardCol(id, wide) {
+    // Cards with a detail panel need the room: a full row on phones.
+    const col = el("div", wide ? "col-12 col-md-6 col-lg-4" : "col-6 col-md-4 col-lg-3");
+    col.dataset.cardId = id;
+    return col;
+}
+
+function addGrip(box, title) {
+    const grip = el("span", "drag-handle", '<i class="bi bi-grip-vertical"></i>');
+    grip.title = title;
+    const head = box.querySelector(".d-flex");
+    head.insertBefore(grip, head.firstChild);
+    return grip;
+}
+
+function localCards(current) {
+    const out = [];
     for (const key of Object.keys(METRIC_META)) {
         const m = current.metrics[key];
         if (!m) continue; // metric not provided by any sensor
         const meta = METRIC_META[key];
-        const detail = key === "moldRisk" ? current.moldRiskDetail : null;
-        // The mold card carries its parameters: give it a full row on phones.
-        const card = el("div", detail ? "col-12 col-md-8 col-lg-6" : "col-6 col-md-4 col-lg-3");
-        card.innerHTML = `
+        const detail = indicatorDetail(key, current);
+        const col = cardCol("local:" + key, !!detail);
+        col.innerHTML = `
             <div class="metric-card">
                 <div class="d-flex align-items-center mb-2">
                     <span class="icon"><i class="bi ${meta.icon}"></i></span>
@@ -149,13 +202,39 @@ function renderLocalCards(container, current) {
                 <div class="value">${fmtMetric(key, m)}</div>
                 <div class="name">${meta.label}</div>
             </div>`;
-        if (detail) card.querySelector(".metric-card").appendChild(moldDetail(detail, current.moldRiskBasis));
-        container.appendChild(card);
+        const box = col.querySelector(".metric-card");
+        if (detail) box.appendChild(detail);
+        const grip = addGrip(box, "Tieni premuto e trascina per spostare la scheda");
+        makeDraggable(box, grip, col, null);
+        out.push(col);
     }
+    return out;
 }
 
-// Mold risk parameters: the humidity used against its threshold, and how
-// long it has stayed above it against the persistence that makes it critical.
+// ---- Indicator details -----------------------------------------------------
+// The values behind comfort, ventilation and mold risk. Comfort and
+// ventilation use the thresholds of GET /config; mold risk its own detail
+// from GET /current (it depends on time, tracked by the device).
+
+let thresholds = null; // GET /config thresholds, loaded once
+
+function indicatorDetail(key, current) {
+    const metric = (k) => {
+        const m = current.metrics[k];
+        return m && m.status !== "invalid" && isNum(m.value) ? m.value : NaN;
+    };
+    if (key === "moldRisk" && current.moldRiskDetail) {
+        return moldDetail(current.moldRiskDetail, current.moldRiskBasis);
+    }
+    if (key === "comfort" && thresholds && isNum(metric("temperature"))) {
+        return comfortDetail(metric("temperature"), metric("humidity"), thresholds);
+    }
+    if (key === "ventilation" && thresholds && isNum(metric("co2"))) {
+        return ventilationDetail(metric("co2"), thresholds);
+    }
+    return null;
+}
+
 const MOLD_SOURCE_TEXT = {
     room: "umidità ambiente",
     surfaceCalculated: "umidità al muro (calcolata)",
@@ -168,55 +247,122 @@ function fmtHours(h) {
     return h.toFixed(1) + " h";
 }
 
-function meterRow(label, valueText, fraction, level) {
-    const row = el("div", "mold-row");
+const clamp01 = (x) => Math.max(0, Math.min(1, x));
+
+// A labelled bar. `scale` = [min, max] of the bar; `ticks` = threshold marks;
+// `band` = [from, to] highlighted as the good range (the value is then a dot).
+function meterRow(label, valueText, value, level, scale, ticks, band) {
+    const [lo, hi] = scale;
+    const pos = (v) => clamp01((v - lo) / (hi - lo)) * 100 + "%";
+    const row = el("div", "detail-row");
     row.innerHTML = `
-        <div class="mold-row-head"><span class="mold-label"></span><span class="mold-val"></span></div>
-        <div class="mold-meter"><div class="mold-meter-fill quality-${level}"></div></div>`;
-    row.querySelector(".mold-label").textContent = label;
-    row.querySelector(".mold-val").textContent = valueText;
-    row.querySelector(".mold-meter-fill").style.width = Math.max(0, Math.min(1, fraction)) * 100 + "%";
+        <div class="detail-row-head"><span class="detail-label"></span><span class="detail-val"></span></div>
+        <div class="detail-meter"><div class="detail-meter-fill quality-${level}"></div></div>`;
+    row.querySelector(".detail-label").textContent = label;
+    row.querySelector(".detail-val").textContent = valueText;
+    const meter = row.querySelector(".detail-meter");
+    const fill = meter.querySelector(".detail-meter-fill");
+    if (band) {
+        // A range: a dot where the value is, the band stays visible.
+        fill.classList.add("marker");
+        fill.style.left = isNum(value) ? pos(value) : "0%";
+        if (!isNum(value)) fill.remove();
+    } else {
+        fill.style.width = isNum(value) ? pos(value) : "0%";
+    }
+    if (band) {
+        const b = el("div", "detail-meter-band");
+        b.style.left = pos(band[0]);
+        b.style.right = "calc(100% - " + pos(band[1]) + ")";
+        meter.insertBefore(b, meter.firstChild);
+    }
+    for (const t of ticks || []) {
+        const tick = el("div", "detail-meter-tick");
+        tick.style.left = pos(t);
+        meter.appendChild(tick);
+    }
     return row;
 }
 
+function detailBox(rows, note) {
+    const box = el("div", "indicator-detail");
+    rows.forEach((r) => box.appendChild(r));
+    if (note) box.appendChild(el("div", "detail-note")).textContent = note;
+    return box;
+}
+
 function moldDetail(d, basis) {
-    const box = el("div", "mold-detail");
     const above = isNum(d.humidity) && isNum(d.threshold) && d.humidity >= d.threshold;
     const margin = isNum(d.humidity) && isNum(d.threshold) ? d.humidity - d.threshold : NaN;
+    const critical = above && d.hoursAbove >= d.persistenceHours;
 
-    // Humidity on a 0..100 % scale, with a tick at the threshold.
     const hum = meterRow(MOLD_SOURCE_TEXT[basis] || "umidità",
         `${fmt(d.humidity, "%")} / soglia ${isNum(d.threshold) ? d.threshold.toFixed(0) : "—"} %`,
-        (d.humidity || 0) / 100, above ? "warn" : "good");
-    if (isNum(d.threshold)) {
-        const tick = el("div", "mold-meter-tick");
-        tick.style.left = Math.min(100, d.threshold) + "%";
-        hum.querySelector(".mold-meter").appendChild(tick);
-    }
-    box.appendChild(hum);
+        d.humidity, above ? "warn" : "good", [0, 100], isNum(d.threshold) ? [d.threshold] : []);
+    const time = meterRow("tempo sopra soglia",
+        `${above ? fmtHours(d.hoursAbove) : "0"} / ${fmtHours(d.persistenceHours)}`,
+        above ? d.hoursAbove : 0, critical ? "bad" : above ? "warn" : "good", [0, d.persistenceHours || 1]);
 
-    // Time above the threshold against the persistence limit.
-    const critical = above && d.hoursAbove >= d.persistenceHours;
-    const timeText = above
-        ? `${fmtHours(d.hoursAbove)} / ${fmtHours(d.persistenceHours)}`
-        : `0 / ${fmtHours(d.persistenceHours)}`;
-    box.appendChild(meterRow("tempo sopra soglia", timeText,
-        d.persistenceHours > 0 ? d.hoursAbove / d.persistenceHours : 0,
-        critical ? "bad" : above ? "warn" : "good"));
-
-    // One line that says what it means.
-    let note;
+    let note = "";
     if (!above) {
-        note = isNum(margin) ? `${Math.abs(margin).toFixed(1)} punti sotto la soglia: nessun rischio.` : "";
+        if (isNum(margin)) note = `${Math.abs(margin).toFixed(1)} punti sotto la soglia: nessun rischio.`;
     } else if (critical) {
-        note = `Sopra soglia da oltre ${fmtHours(d.persistenceHours)}: condizioni favorevoli alla muffa.`;
+        note = `Sopra soglia da oltre ${fmtHours(d.persistenceHours)}: condizioni favorevoli alla muffa. ` +
+            "Arieggia e scalda la stanza.";
     } else {
         note = `${margin.toFixed(1)} punti sopra la soglia: diventa critico tra ` +
             `${fmtHours(d.persistenceHours - d.hoursAbove)} se non scende.`;
     }
-    if (note) box.appendChild(el("div", "mold-note")).textContent = note;
-    return box;
+    return detailBox([hum, time], note);
 }
+
+// Comfort = temperature in [comfortLow, comfortHigh] (attention within 2 °C
+// outside it, as on the device). Humidity is shown beside it: it is not part
+// of the indicator, but it is what makes the same temperature feel right.
+const COMFORT_TOLERANCE = 2.0;
+
+function comfortDetail(temp, hum, th) {
+    const lo = th.comfortLow;
+    const hi = th.comfortHigh;
+    const level = temp >= lo && temp <= hi ? "good"
+        : temp >= lo - COMFORT_TOLERANCE && temp <= hi + COMFORT_TOLERANCE ? "warn" : "bad";
+    const rows = [meterRow("temperatura", `${fmt(temp, "°C")} / comfort ${lo}–${hi} °C`,
+        temp, level, [lo - 6, hi + 6], [], [lo, hi])];
+
+    let note;
+    if (temp < lo) note = `${(lo - temp).toFixed(1)} °C sotto il comfort: riscalda la stanza.`;
+    else if (temp > hi) note = `${(temp - hi).toFixed(1)} °C sopra il comfort: rinfresca o arieggia.`;
+    else note = "Temperatura nel range di comfort.";
+
+    if (isNum(hum)) {
+        const hLo = th.lowHumidity != null ? th.lowHumidity : 30;
+        const hHi = th.highHumidity;
+        const hLevel = hum >= th.veryHighHumidity ? "bad" : hum >= hHi || hum < hLo ? "warn" : "good";
+        rows.push(meterRow("umidità", `${fmt(hum, "%")} / ideale ${hLo}–${hHi} %`,
+            hum, hLevel, [0, 100], [], [hLo, hHi]));
+        if (hum >= hHi) note += " Umidità alta: arieggia.";
+        else if (hum < hLo) note += " Aria secca: valuta un umidificatore.";
+    }
+    return detailBox(rows, note);
+}
+
+// Ventilation = CO2: good below ventilationGood, poor from ventilationPoor.
+const CO2_OUTDOOR_PPM = 420;
+
+function ventilationDetail(co2, th) {
+    const good = th.ventilationGood;
+    const poor = th.ventilationPoor;
+    const level = co2 < good ? "good" : co2 < poor ? "warn" : "bad";
+    const row = meterRow("CO2", `${co2.toFixed(0)} ppm / buona < ${good} · scarsa ≥ ${poor}`,
+        co2, level, [CO2_OUTDOOR_PPM, poor * 1.5], [good, poor]);
+    let note;
+    if (co2 < good) note = `Aria buona: ${(good - co2).toFixed(0)} ppm di margine prima di dover arieggiare.`;
+    else if (co2 < poor) note = `Aria viziata: arieggia per qualche minuto (${(poor - co2).toFixed(0)} ppm al livello scarso).`;
+    else note = `CO2 alta (${(co2 - poor).toFixed(0)} ppm oltre il limite): apri le finestre ora.`;
+    return detailBox([row], note);
+}
+
+// ---- Remote cards ----------------------------------------------------------
 
 // Remote values are generic: shown as they arrive (name, value, unit).
 // Strings come from other devices, so they are inserted as text only.
@@ -231,16 +377,18 @@ function promotedDevice(promotions, metric) {
     return p ? p.device : null;
 }
 
-// A value tagged with a promotable metric can be dragged onto its wall slot
-// (mouse: the whole card; touch: the grip, so the card still scrolls the
-// page), or promoted with its button.
-function renderRemoteCards(container, remote, promotions) {
+// Every card can be dragged to another place (mouse: the whole card; touch:
+// the grip, so the card still scrolls the page). A value tagged with a
+// promotable metric can also be dropped on its wall slot, or promoted with
+// its button.
+function remoteCards(remote, promotions) {
+    const out = [];
     for (const dev of remote.devices) {
         for (const s of dev.sensors || []) {
             const promotable = s.tag && PROMOTABLE[s.tag];
             const promoted = promotable && promotedDevice(promotions, s.tag) === dev.device;
-            const card = el("div", "col-6 col-md-4 col-lg-3");
-            card.innerHTML = `
+            const col = cardCol("remote:" + dev.device + ":" + s.name, false);
+            col.innerHTML = `
                 <div class="metric-card remote">
                     <div class="d-flex align-items-center mb-2">
                         <span class="icon"><i class="bi bi-broadcast"></i></span>
@@ -252,11 +400,11 @@ function renderRemoteCards(container, remote, promotions) {
                         <i class="bi bi-broadcast-pin"></i><span></span>
                     </div>
                 </div>`;
-            const box = card.querySelector(".metric-card");
-            card.querySelector(".value").textContent = fmtRemote(s.value, s.unit);
-            card.querySelector(".name").textContent = s.name;
-            card.querySelector(".remote-badge span").textContent = "remoto · " + dev.device;
-            card.querySelector(".remote-badge").title =
+            const box = col.querySelector(".metric-card");
+            col.querySelector(".value").textContent = fmtRemote(s.value, s.unit);
+            col.querySelector(".name").textContent = s.name;
+            col.querySelector(".remote-badge span").textContent = "remoto · " + dev.device;
+            col.querySelector(".remote-badge").title =
                 `Sensore remoto "${dev.device}", aggiornato ${dev.ageSeconds}s fa`;
 
             if (s.tag) {
@@ -266,13 +414,13 @@ function renderRemoteCards(container, remote, promotions) {
                 tag.querySelector("span").textContent = promoted ? "in uso · " + label : label;
                 box.appendChild(tag);
             }
-            if (promotable && !promoted) {
-                box.classList.add("draggable");
+            const canPromote = promotable && !promoted;
+            const grip = addGrip(box, canPromote
+                ? "Tieni premuto e trascina per spostare, o su \"Superficie del muro\" per usarlo"
+                : "Tieni premuto e trascina per spostare la scheda");
+            makeDraggable(box, grip, col, canPromote ? { tag: s.tag, device: dev.device } : null);
+            if (canPromote) {
                 box.title = "Trascina sul pannello \"Superficie del muro\"";
-                const grip = el("span", "drag-handle", '<i class="bi bi-grip-vertical"></i>');
-                grip.title = "Tieni premuto e trascina su \"Superficie del muro\"";
-                box.querySelector(".d-flex").insertBefore(grip, box.querySelector(".d-flex").firstChild);
-                makeDraggable(box, grip, s.tag, dev.device);
                 const btn = el("button", "btn btn-outline-secondary btn-sm promote-btn");
                 btn.type = "button";
                 btn.innerHTML = '<i class="bi bi-pin-angle"></i> ';
@@ -280,41 +428,60 @@ function renderRemoteCards(container, remote, promotions) {
                 btn.addEventListener("click", () => promote(s.tag, dev.device));
                 box.appendChild(btn);
             }
-            container.appendChild(card);
+            out.push(col);
         }
     }
+    return out;
 }
 
 // ---- Drag and drop ---------------------------------------------------------
 // Pointer events instead of HTML5 drag and drop: iOS Safari does not drag
 // page elements, pointer events work the same with mouse, finger and pen.
+// While dragging, the card moves live among the others (its faded copy is the
+// placeholder); dropped on a wall slot it is promoted instead.
 
 const DRAG_THRESHOLD_PX = 6;
 const AUTOSCROLL_EDGE_PX = 70;
 
-function makeDraggable(box, grip, tag, device) {
+function makeDraggable(box, grip, col, promo) {
+    box.classList.add("draggable");
     box.addEventListener("pointerdown", (e) => {
         const onGrip = grip.contains(e.target);
         if (e.pointerType === "mouse" ? e.button !== 0 : !onGrip) return; // touch: grip only
         if (e.target.closest("button")) return;
         e.preventDefault();
-        startDrag(e, box, tag, device);
+        startDrag(e, box, col, promo);
     });
 }
 
-function startDrag(e, box, tag, device) {
+function startDrag(e, box, col, promo) {
+    const container = col.parentElement;
     const startX = e.clientX;
     const startY = e.clientY;
     const rect = box.getBoundingClientRect();
+    const startNext = col.nextSibling;
     let ghost = null;
     let over = null;
     let lastY = startY;
     let scrollTimer = null;
 
     const slotAt = (x, y) => {
+        if (!promo) return null;
         const hit = document.elementFromPoint(x, y);
         const slot = hit && hit.closest(".wall-slot");
-        return slot && slot.dataset.metric === tag ? slot : null;
+        return slot && slot.dataset.metric === promo.tag ? slot : null;
+    };
+    // Move the card before/after the one under the pointer: left/right half
+    // in a row, top/bottom half for full-width cards.
+    const reorderAt = (x, y) => {
+        const hit = document.elementFromPoint(x, y);
+        const target = hit && hit.closest("[data-card-id]");
+        if (!target || target === col || target.parentElement !== container) return;
+        const r = target.getBoundingClientRect();
+        const fullRow = r.width > container.clientWidth * 0.6;
+        const before = fullRow ? y < r.top + r.height / 2 : x < r.left + r.width / 2;
+        const ref = before ? target : target.nextSibling;
+        if (ref !== col && col.nextSibling !== ref) container.insertBefore(col, ref);
     };
     const begin = () => {
         dragging = true;
@@ -324,8 +491,10 @@ function startDrag(e, box, tag, device) {
         ghost.style.height = rect.height + "px";
         document.body.appendChild(ghost);
         box.classList.add("drag-source");
-        document.querySelectorAll(`.wall-slot[data-metric="${tag}"]`)
-            .forEach((slot) => slot.classList.add("drop-ready"));
+        if (promo) {
+            document.querySelectorAll(`.wall-slot[data-metric="${promo.tag}"]`)
+                .forEach((slot) => slot.classList.add("drop-ready"));
+        }
         // Keep scrolling while the finger rests near the top/bottom edge.
         scrollTimer = setInterval(() => {
             if (lastY < AUTOSCROLL_EDGE_PX) window.scrollBy(0, -12);
@@ -348,6 +517,7 @@ function startDrag(e, box, tag, device) {
             if (slot) slot.classList.add("drop-over");
             over = slot;
         }
+        if (!slot) reorderAt(ev.clientX, ev.clientY);
     };
     const end = (ev) => {
         if (ev.pointerId !== e.pointerId) return;
@@ -360,7 +530,16 @@ function startDrag(e, box, tag, device) {
         box.classList.remove("drag-source");
         document.querySelectorAll(".wall-slot").forEach((s) => s.classList.remove("drop-ready", "drop-over"));
         dragging = false;
-        if (ev.type === "pointerup" && slotAt(ev.clientX, ev.clientY)) promote(tag, device);
+        if (ev.type !== "pointerup") {
+            container.insertBefore(col, startNext); // cancelled: back where it was
+            return;
+        }
+        if (slotAt(ev.clientX, ev.clientY)) {
+            container.insertBefore(col, startNext);
+            promote(promo.tag, promo.device);
+        } else if (col.nextSibling !== startNext) {
+            saveOrder(container);
+        }
     };
     window.addEventListener("pointermove", move, { passive: false });
     window.addEventListener("pointerup", end);
@@ -660,6 +839,10 @@ async function fetchHistory() {
 }
 
 async function fetchAll() {
+    if (!thresholds) { // once: needed by the comfort / ventilation details
+        const config = await api("config");
+        if (config) thresholds = config.thresholds;
+    }
     const [current, status, remote, promos] = await Promise.all(
         [api("current"), api("status"), api("remote"), api("remote/promotions")]);
     const promotions = promos ? promos.promotions : null;
@@ -732,6 +915,10 @@ async function boot() {
     setupThemeToggle();
     populateMetricSelect();
     setupRangeButtons();
+    document.getElementById("layout-reset").addEventListener("click", () => {
+        try { localStorage.removeItem(ORDER_KEY); } catch (e) { /* ignore */ }
+        fetchAll();
+    });
 
     await fetchAll();
     setInterval(fetchAll, REFRESH_MS);

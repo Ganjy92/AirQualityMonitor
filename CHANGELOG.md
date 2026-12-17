@@ -26,6 +26,13 @@ All notable changes to AirMonitor. Details on each feature are in the [README](R
 - **Mold risk detail**: `GET /api/v1/current` returns `moldRiskDetail` (humidity used, threshold,
   hours above it, persistence hours). The "Rischio muffa" card shows them as two bars (humidity vs
   threshold, time above vs persistence) with a one-line explanation.
+- **Comfort and ventilation detail**: the "Comfort" card shows temperature against the comfort range
+  and humidity against its ideal range, the "Ventilazione" card CO2 against the good/poor limits, each
+  with a hint on what to do. Computed in the browser from `GET /api/v1/config`, which now also
+  returns `thresholds.lowHumidity`.
+- **Custom card order**: the overview cards (local and remote) can be dragged to another position
+  (mouse: the whole card; touch: the grip). The order is saved in the browser (`localStorage`), not
+  on the device; "Ripristina ordine" goes back to the default.
 - **Dashboard on phones**: tag and device badges on remote cards wrap onto more lines instead of
   being cut.
 

@@ -14,7 +14,7 @@ directly on the device.
 - **Derived metrics**: dew point, absolute humidity, plus comfort, ventilation, mold risk and condensation risk indicators.
 - **Warnings**: plain-language advice when humidity, temperature, CO₂, PM2.5 or mold/condensation risk cross a threshold.
 - **24 h history**: one averaged sample every 5 minutes (288 samples) in a ring buffer, with min/max/mean statistics.
-- **Web dashboard**: responsive (Bootstrap 5), dark/light theme, metric cards, history charts (Chart.js) with 1/6/12/24 h ranges, device diagnostics.
+- **Web dashboard**: responsive (Bootstrap 5), dark/light theme, metric cards, history charts (Chart.js) with 1/6/12/24 h ranges, device diagnostics. The comfort, ventilation and mold risk cards show the values and thresholds behind the indicator, with a hint on what to do. Cards can be rearranged by dragging them (touch: by the grip); the order is kept in the browser.
 - **REST API** (`/api/v1/*`) returning JSON.
 - **Remote sensors**: other devices on the local network can push their values with a generic JSON payload; they're shown on the dashboard next to the local sensors, marked as remote.
 - **Wall surface sensors**: a remote value tagged `surfaceTemperature` (or `surfaceHumidity`) can be promoted, by drag and drop on the dashboard, to feed the mold and condensation risk with the conditions at the wall instead of the room air.

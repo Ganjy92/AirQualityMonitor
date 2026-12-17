@@ -346,8 +346,9 @@ body {
     border-style: solid;
 }
 
-/* Mold risk card: the parameters behind the indicator. */
-.mold-detail {
+/* Indicator cards (comfort, ventilation, mold risk): the values and
+   thresholds behind the indicator. */
+.indicator-detail {
     margin-top: 0.75rem;
     padding-top: 0.75rem;
     border-top: 1px solid var(--border);
@@ -356,7 +357,7 @@ body {
     gap: 0.6rem;
 }
 
-.mold-row-head {
+.detail-row-head {
     display: flex;
     flex-wrap: wrap;
     justify-content: space-between;
@@ -365,16 +366,16 @@ body {
     margin-bottom: 0.25rem;
 }
 
-.mold-label {
+.detail-label {
     color: var(--muted);
 }
 
-.mold-val {
+.detail-val {
     font-weight: 600;
     font-variant-numeric: tabular-nums;
 }
 
-.mold-meter {
+.detail-meter {
     position: relative;
     height: 0.45rem;
     border-radius: 1rem;
@@ -382,14 +383,34 @@ body {
     border: 1px solid var(--border);
 }
 
-.mold-meter-fill {
+.detail-meter-fill {
+    position: relative;
     height: 100%;
     border-radius: 1rem;
     transition: width 0.3s;
 }
 
-/* Threshold mark on the humidity meter. */
-.mold-meter-tick {
+.detail-meter-fill.marker {
+    position: absolute;
+    top: 50%;
+    width: 0.8rem;
+    height: 0.8rem;
+    margin: -0.4rem 0 0 -0.4rem;
+    border: 2px solid var(--card-bg);
+    z-index: 1;
+}
+
+/* Good range (comfort, ideal humidity). */
+.detail-meter-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background-color: var(--good);
+    opacity: 0.25;
+}
+
+/* Threshold mark. */
+.detail-meter-tick {
     position: absolute;
     top: -0.2rem;
     bottom: -0.2rem;
@@ -398,7 +419,7 @@ body {
     background-color: var(--text);
 }
 
-.mold-note {
+.detail-note {
     font-size: 0.8rem;
     color: var(--muted);
 }

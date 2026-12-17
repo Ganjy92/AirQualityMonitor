@@ -243,6 +243,7 @@ services::ConfigDto Business::getConfig() {
     const AppConfig::Thresholds& t = mConfig.thresholds;
     dto.thresholds.highHumidity = t.highHumidity;
     dto.thresholds.veryHighHumidity = t.veryHighHumidity;
+    dto.thresholds.lowHumidity = t.lowHumidity;
     dto.thresholds.comfortLow = t.comfortLow;
     dto.thresholds.comfortHigh = t.comfortHigh;
     dto.thresholds.moldHumidity = t.moldHumidity;

@@ -9,6 +9,7 @@ struct ConfigDto {
     struct Thresholds {
         float highHumidity = 0.0f;
         float veryHighHumidity = 0.0f;
+        float lowHumidity = 0.0f;
         float comfortLow = 0.0f;
         float comfortHigh = 0.0f;
         float moldHumidity = 0.0f;

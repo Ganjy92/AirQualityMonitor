@@ -96,6 +96,7 @@ void write(const dto::ConfigDto& in, JsonDocument& out) {
     JsonObject th = out["thresholds"].to<JsonObject>();
     th["highHumidity"] = in.thresholds.highHumidity;
     th["veryHighHumidity"] = in.thresholds.veryHighHumidity;
+    th["lowHumidity"] = in.thresholds.lowHumidity;
     th["comfortLow"] = in.thresholds.comfortLow;
     th["comfortHigh"] = in.thresholds.comfortHigh;
     th["moldHumidity"] = in.thresholds.moldHumidity;
