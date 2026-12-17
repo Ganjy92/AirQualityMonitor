@@ -34,6 +34,10 @@ struct DerivedMetrics {
     MetricValue moldRisk;                  // 0..2
     MetricValue condensationRisk;          // 0..2
     MoldRiskBasis moldRiskBasis = MoldRiskBasis::Room;
+    // Inputs of the mold risk, shown on the dashboard (NAN = not computed).
+    float moldHumidity = NAN;       // % the risk is based on (see basis)
+    float moldThreshold = NAN;      // % threshold for that humidity
+    float moldHoursAbove = 0.0f;    // hours continuously at/above threshold
 };
 
 // Pure, hardware independent formulas (unit tested on the host).

@@ -291,6 +291,7 @@ Example: `GET /api/v1/current`
   "timestamp": 1765450000,
   "simulated": false,
   "moldRiskBasis": "room",
+  "moldRiskDetail": { "humidity": 72.1, "threshold": 70, "hoursAbove": 1.5, "persistenceHours": 6 },
   "metrics": {
     "temperature": { "value": 21.4, "unit": "°C", "status": "valid" },
     "humidity":    { "value": 72.1, "unit": "%",  "status": "valid" },
@@ -308,6 +309,9 @@ Example: `GET /api/v1/current`
 
 `moldRiskBasis` tells which humidity the mold risk uses: `surfaceMeasured` (promoted
 `surfaceHumidity`), `surfaceCalculated` (from the promoted `surfaceTemperature`) or `room`.
+`moldRiskDetail` gives the inputs of the indicator (`null` when it is not computed): the humidity
+used (%), its threshold (%), the hours it has stayed continuously at/above the threshold, and the
+hours after which the risk becomes critical. The dashboard shows them on the "Rischio muffa" card.
 
 In setup mode only the setup API exists (used by the `/login` page):
 

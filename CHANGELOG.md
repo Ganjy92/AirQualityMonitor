@@ -23,6 +23,11 @@ All notable changes to AirMonitor. Details on each feature are in the [README](R
   a compatible tag can be dragged onto their slot, or promoted with the "Usa come …" button (touch
   screens). Tag badges on remote cards, "Rimuovi" on each slot, and a line explaining which humidity
   the mold risk is based on.
+- **Mold risk detail**: `GET /api/v1/current` returns `moldRiskDetail` (humidity used, threshold,
+  hours above it, persistence hours). The "Rischio muffa" card shows them as two bars (humidity vs
+  threshold, time above vs persistence) with a one-line explanation.
+- **Dashboard on phones**: tag and device badges on remote cards wrap onto more lines instead of
+  being cut.
 
 ### Mold and condensation risk
 

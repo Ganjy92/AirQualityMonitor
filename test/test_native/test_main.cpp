@@ -239,6 +239,10 @@ void test_sensor_manager_and_air_quality() {
 
     d = aq.compute(in, 7u * 3600000u); // 7 hours later, still humid
     TEST_ASSERT_EQUAL_FLOAT(2.0f, d.moldRisk.value);
+    // Inputs of the mold risk, shown on the dashboard.
+    TEST_ASSERT_EQUAL_FLOAT(config.thresholds.moldSurfaceHumidity, d.moldThreshold);
+    TEST_ASSERT_EQUAL_FLOAT(100.0f, d.moldHumidity); // wall below dew point: capped
+    TEST_ASSERT_FLOAT_WITHIN(0.01f, 7.0f, d.moldHoursAbove);
 
     Warning w[8];
     const uint8_t n = aq.warnings(in, d, w, 8);
@@ -1075,6 +1079,8 @@ void test_business_promotions() {
     TEST_ASSERT_TRUE(hasSurface);
     TEST_ASSERT_TRUE(hasCalculated); // surface humidity not promoted: calculated
     TEST_ASSERT_EQUAL_STRING("surfaceCalculated", cur.moldRiskBasis);
+    TEST_ASSERT_TRUE(cur.moldDetail.present);
+    TEST_ASSERT_EQUAL_FLOAT(80.0f, cur.moldDetail.threshold);
 
     // Demote: back to the room basis.
     TEST_ASSERT_TRUE(f.business.demote("surfaceTemperature").status == dto::PromotionStatus::Ok);

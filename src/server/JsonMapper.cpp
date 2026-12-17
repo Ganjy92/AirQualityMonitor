@@ -17,6 +17,15 @@ void write(const dto::CurrentDto& in, JsonDocument& out) {
     out["timestamp"] = in.timestamp;
     out["simulated"] = in.simulated;
     out["moldRiskBasis"] = in.moldRiskBasis;
+    if (in.moldDetail.present) {
+        JsonObject md = out["moldRiskDetail"].to<JsonObject>();
+        md["humidity"] = round2(in.moldDetail.humidity);
+        md["threshold"] = round2(in.moldDetail.threshold);
+        md["hoursAbove"] = round2(in.moldDetail.hoursAbove);
+        md["persistenceHours"] = round2(in.moldDetail.persistenceHours);
+    } else {
+        out["moldRiskDetail"] = nullptr;
+    }
 
     JsonObject metrics = out["metrics"].to<JsonObject>();
     for (uint8_t i = 0; i < in.metricCount; ++i) {

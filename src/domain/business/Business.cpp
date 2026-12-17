@@ -87,6 +87,13 @@ services::CurrentDto Business::getCurrent() {
     addMetric(dto, "moldRisk", cur.derived.moldRisk);
     addMetric(dto, "condensationRisk", cur.derived.condensationRisk);
     dto.moldRiskBasis = toString(cur.derived.moldRiskBasis);
+    if (!isnan(cur.derived.moldHumidity)) {
+        dto.moldDetail.present = true;
+        dto.moldDetail.humidity = cur.derived.moldHumidity;
+        dto.moldDetail.threshold = cur.derived.moldThreshold;
+        dto.moldDetail.hoursAbove = cur.derived.moldHoursAbove;
+        dto.moldDetail.persistenceHours = mConfig.thresholds.moldPersistenceHours;
+    }
 
     for (uint8_t i = 0; i < cur.warningCount && i < services::CurrentDto::kMaxWarnings; ++i) {
         services::WarningDto& w = dto.warnings[dto.warningCount++];

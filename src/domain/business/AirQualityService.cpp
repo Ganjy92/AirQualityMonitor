@@ -82,6 +82,9 @@ DerivedMetrics AirQualityService::compute(const Measurements& in, uint32_t nowMs
         out.moldRisk.set(
             (float)metrics::moldRisk(moldRh, moldThreshold, mHoursAbove, mTh.moldPersistenceHours),
             MetricStatus::Valid);
+        out.moldHumidity = moldRh;
+        out.moldThreshold = moldThreshold;
+        out.moldHoursAbove = mHoursAbove;
     }
 
     // --- Condensation risk (only if dew point AND surface temperature exist) ---

@@ -136,7 +136,9 @@ function renderLocalCards(container, current) {
         const m = current.metrics[key];
         if (!m) continue; // metric not provided by any sensor
         const meta = METRIC_META[key];
-        const card = el("div", "col-6 col-md-4 col-lg-3");
+        const detail = key === "moldRisk" ? current.moldRiskDetail : null;
+        // The mold card carries its parameters: give it a full row on phones.
+        const card = el("div", detail ? "col-12 col-md-8 col-lg-6" : "col-6 col-md-4 col-lg-3");
         card.innerHTML = `
             <div class="metric-card">
                 <div class="d-flex align-items-center mb-2">
@@ -147,8 +149,73 @@ function renderLocalCards(container, current) {
                 <div class="value">${fmtMetric(key, m)}</div>
                 <div class="name">${meta.label}</div>
             </div>`;
+        if (detail) card.querySelector(".metric-card").appendChild(moldDetail(detail, current.moldRiskBasis));
         container.appendChild(card);
     }
+}
+
+// Mold risk parameters: the humidity used against its threshold, and how
+// long it has stayed above it against the persistence that makes it critical.
+const MOLD_SOURCE_TEXT = {
+    room: "umidità ambiente",
+    surfaceCalculated: "umidità al muro (calcolata)",
+    surfaceMeasured: "umidità al muro (misurata)",
+};
+
+function fmtHours(h) {
+    if (!isNum(h)) return "—";
+    if (h < 1) return Math.round(h * 60) + " min";
+    return h.toFixed(1) + " h";
+}
+
+function meterRow(label, valueText, fraction, level) {
+    const row = el("div", "mold-row");
+    row.innerHTML = `
+        <div class="mold-row-head"><span class="mold-label"></span><span class="mold-val"></span></div>
+        <div class="mold-meter"><div class="mold-meter-fill quality-${level}"></div></div>`;
+    row.querySelector(".mold-label").textContent = label;
+    row.querySelector(".mold-val").textContent = valueText;
+    row.querySelector(".mold-meter-fill").style.width = Math.max(0, Math.min(1, fraction)) * 100 + "%";
+    return row;
+}
+
+function moldDetail(d, basis) {
+    const box = el("div", "mold-detail");
+    const above = isNum(d.humidity) && isNum(d.threshold) && d.humidity >= d.threshold;
+    const margin = isNum(d.humidity) && isNum(d.threshold) ? d.humidity - d.threshold : NaN;
+
+    // Humidity on a 0..100 % scale, with a tick at the threshold.
+    const hum = meterRow(MOLD_SOURCE_TEXT[basis] || "umidità",
+        `${fmt(d.humidity, "%")} / soglia ${isNum(d.threshold) ? d.threshold.toFixed(0) : "—"} %`,
+        (d.humidity || 0) / 100, above ? "warn" : "good");
+    if (isNum(d.threshold)) {
+        const tick = el("div", "mold-meter-tick");
+        tick.style.left = Math.min(100, d.threshold) + "%";
+        hum.querySelector(".mold-meter").appendChild(tick);
+    }
+    box.appendChild(hum);
+
+    // Time above the threshold against the persistence limit.
+    const critical = above && d.hoursAbove >= d.persistenceHours;
+    const timeText = above
+        ? `${fmtHours(d.hoursAbove)} / ${fmtHours(d.persistenceHours)}`
+        : `0 / ${fmtHours(d.persistenceHours)}`;
+    box.appendChild(meterRow("tempo sopra soglia", timeText,
+        d.persistenceHours > 0 ? d.hoursAbove / d.persistenceHours : 0,
+        critical ? "bad" : above ? "warn" : "good"));
+
+    // One line that says what it means.
+    let note;
+    if (!above) {
+        note = isNum(margin) ? `${Math.abs(margin).toFixed(1)} punti sotto la soglia: nessun rischio.` : "";
+    } else if (critical) {
+        note = `Sopra soglia da oltre ${fmtHours(d.persistenceHours)}: condizioni favorevoli alla muffa.`;
+    } else {
+        note = `${margin.toFixed(1)} punti sopra la soglia: diventa critico tra ` +
+            `${fmtHours(d.persistenceHours - d.hoursAbove)} se non scende.`;
+    }
+    if (note) box.appendChild(el("div", "mold-note")).textContent = note;
+    return box;
 }
 
 // Remote values are generic: shown as they arrive (name, value, unit).
