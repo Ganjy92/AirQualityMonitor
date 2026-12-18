@@ -68,6 +68,7 @@ void write(const dto::StatusDto& in, JsonDocument& out) {
     out["ip"] = in.ip;
     out["wifiConnected"] = in.wifiConnected;
     out["apMode"] = in.apMode;
+    out["standalone"] = in.standalone;
     out["mdns"] = in.mdns;
     out["signalStrengthDbm"] = in.signalStrengthDbm;
     out["uptimeSeconds"] = in.uptimeSeconds;

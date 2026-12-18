@@ -11,6 +11,7 @@ struct StatusDto {
     char ip[16] = {0};
     bool wifiConnected = false;
     bool apMode = false;
+    bool standalone = false; // standalone mode: the device's own network, no Internet
     bool mdns = false;
     int32_t signalStrengthDbm = 0;
     uint32_t uptimeSeconds = 0;

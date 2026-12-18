@@ -687,6 +687,21 @@ void test_credentials_validation() {
     prov::copyField(c.apiKey, sizeof(c.apiKey), "with space");
     TEST_ASSERT_FALSE(isValid(c, "apiKey"));
 
+    // Standalone (access point): network name required, password 8-63
+    // characters (the device's own network is never open).
+    c = validCredentials();
+    c.mode = prov::Credentials::Mode::AccessPoint;
+    TEST_ASSERT_TRUE(isValid(c));
+    c.password[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "password"));
+    prov::copyField(c.password, sizeof(c.password), "short");
+    TEST_ASSERT_FALSE(isValid(c, "password"));
+    prov::copyField(c.password, sizeof(c.password), "password123");
+    c.ssid[0] = '\0';
+    TEST_ASSERT_FALSE(isValid(c, "ssid"));
+    prov::copyField(c.ssid, sizeof(c.ssid), "Air\tMonitor");
+    TEST_ASSERT_FALSE(isValid(c, "ssid"));
+
     // copyField truncates and reports it.
     char small[4];
     TEST_ASSERT_TRUE(prov::copyField(small, sizeof(small), "abc"));
@@ -832,11 +847,26 @@ void test_credentials_status_json() {
     TEST_ASSERT_TRUE(back.status == Status::Failed);
     TEST_ASSERT_EQUAL_STRING("password errata", back.lastError);
 
-    // Credentials saved by older firmware (no "status"): confirmed.
+    // Credentials saved by older firmware (no "status", no "mode"):
+    // confirmed, station.
     const char* old = "{\"v\":1,\"ssid\":\"x\"}";
     TEST_ASSERT_TRUE(prov::json::read(old, strlen(old), back, error));
     TEST_ASSERT_TRUE(back.status == Status::Confirmed);
+    TEST_ASSERT_TRUE(back.mode == prov::Credentials::Mode::Station);
     TEST_ASSERT_EQUAL_STRING("", back.lastError);
+
+    // Mode round trip; anything but "ap" reads as station; not a string fails.
+    c = validCredentials();
+    c.mode = prov::Credentials::Mode::AccessPoint;
+    len = prov::json::write(c, buf, sizeof(buf));
+    TEST_ASSERT_NOT_NULL(strstr(buf, "\"mode\":\"ap\""));
+    TEST_ASSERT_TRUE(prov::json::read(buf, len, back, error));
+    TEST_ASSERT_TRUE(back.mode == prov::Credentials::Mode::AccessPoint);
+    const char* odd = "{\"mode\":\"mesh\",\"ssid\":\"x\"}";
+    TEST_ASSERT_TRUE(prov::json::read(odd, strlen(odd), back, error));
+    TEST_ASSERT_TRUE(back.mode == prov::Credentials::Mode::Station);
+    const char* badMode = "{\"mode\":1,\"ssid\":\"x\"}";
+    TEST_ASSERT_FALSE(prov::json::read(badMode, strlen(badMode), back, error));
 }
 
 // ---------------------------------------------------------------- wall surface

@@ -9,8 +9,11 @@ namespace airmonitor::provisioning::json {
 // JSON <-> Credentials. Same format for the copy kept in flash and for the
 // body of POST /api/v1/setup/connect:
 //
-//   {"v":1,"ssid":"...","password":"...","hostname":"airmonitor",
-//    "deviceName":"AirMonitor","apiKey":""}
+//   {"v":1,"mode":"station","ssid":"...","password":"...",
+//    "hostname":"airmonitor","deviceName":"AirMonitor","apiKey":""}
+//
+// "mode": "station" (join the network `ssid`) or "ap" (standalone: create
+// the network `ssid`); missing = "station".
 //
 // The stored copy also has "v" (format version, ignored when reading),
 // "status" ("ok", "pending", "failed"; missing = "ok") and "error" (why the

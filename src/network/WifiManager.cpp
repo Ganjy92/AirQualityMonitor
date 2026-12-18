@@ -36,9 +36,52 @@ void WifiManager::begin(const char* hostname, const char* ssid, const char* pass
     }
 }
 
+void WifiManager::beginStandalone(const char* hostname, const char* ssid, const char* password,
+                                  bool useMdns) {
+    mHostname = hostname;
+    mUseMdns = useMdns;
+    mStandalone = true;
+
+    WiFi.persistent(false);
+    WiFi.disconnect(); // drop an SDK auto-connect of an older firmware
+    WiFi.setAutoReconnect(false);
+    WiFi.mode(WIFI_AP);
+    WiFi.hostname(hostname);
+
+    mApActive = WiFi.softAP(ssid, password);
+    if (!mApActive) {
+        mLog.error("Modalita' autonoma: avvio access point '%s' fallito", ssid);
+        return;
+    }
+    const IPAddress ip = WiFi.softAPIP();
+
+    // Every name resolves to the device (no Internet on this network).
+    mDns.setErrorReplyCode(DNSReplyCode::NoError);
+    mDns.start(53, "*", ip);
+
+#if USE_MDNS
+    if (mUseMdns && MDNS.begin(mHostname)) {
+        MDNS.addService("http", "tcp", 80);
+        mMdnsStarted = true;
+    }
+#endif
+    mLog.info("MODALITA' AUTONOMA: collegati alla rete '%s' e apri http://%s (o http://%s.local)", ssid,
+              ip.toString().c_str(), mHostname);
+}
+
 bool WifiManager::isConnected() const { return WiFi.status() == WL_CONNECTED; }
 
 void WifiManager::update(uint32_t nowMs) {
+    if (mStandalone) {
+        mDns.processNextRequest();
+#if USE_MDNS
+        if (mMdnsStarted) {
+            MDNS.update();
+        }
+#endif
+        return;
+    }
+
     const bool connected = isConnected();
 
     if (connected && !mWasConnected) {

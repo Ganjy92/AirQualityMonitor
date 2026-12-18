@@ -109,6 +109,8 @@ void SetupPortal::handleInfo() {
     doc["apName"] = mApName;
     doc["hostname"] = p != nullptr ? p->hostname : mOptions.defaultHostname;
     doc["deviceName"] = p != nullptr ? p->deviceName : mOptions.defaultDeviceName;
+    // Standalone network name proposed by the page.
+    doc["defaultApSsid"] = mOptions.defaultDeviceName;
     if (p != nullptr) {
         // Never the Wi-Fi password: it has to be typed again.
         doc["ssid"] = p->ssid;
@@ -178,7 +180,10 @@ void SetupPortal::handleSave() {
         sendError(400, error, field);
         return;
     }
-    c.status = Credentials::Status::Pending; // confirmed by the first connection
+    // Station: confirmed by the first connection. AccessPoint: nothing to
+    // verify, the device creates the network itself.
+    const bool standalone = c.mode == Credentials::Mode::AccessPoint;
+    c.status = standalone ? Credentials::Status::Confirmed : Credentials::Status::Pending;
     c.lastError[0] = '\0';
     if (!mStore.save(c)) {
         sendError(500, "salvataggio in flash fallito: riprova");
@@ -186,7 +191,11 @@ void SetupPortal::handleSave() {
     }
     memset(c.password, 0, sizeof(c.password));
 
-    mLog.info("Setup: credenziali per '%s' salvate, riavvio", c.ssid);
+    if (standalone) {
+        mLog.info("Setup: modalita' autonoma, rete '%s' salvata, riavvio", c.ssid);
+    } else {
+        mLog.info("Setup: credenziali per '%s' salvate, riavvio", c.ssid);
+    }
     mSaved = true;
     mRestartAtMs = millis() + mOptions.restartDelayMs;
     sendJson("{\"state\":\"saved\"}");

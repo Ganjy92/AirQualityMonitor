@@ -54,20 +54,40 @@ button:disabled{opacity:.55;cursor:default}
 .banner{margin:0 0 16px}
 .bad{border-color:var(--err)}
 a{color:var(--accent)}
+.modes{display:grid;gap:8px;margin-bottom:6px}
+label.mode{display:flex;gap:10px;align-items:flex-start;margin:0;padding:12px;border:1px solid var(--line);border-radius:10px;font-weight:400;cursor:pointer}
+label.mode input{width:auto;margin:3px 0 0}
+label.mode b{display:block}
+label.mode small{display:block;color:var(--muted);font-size:.85rem}
+label.mode.sel{border-color:var(--accent);background:var(--sel)}
+.sect[hidden]{display:none}
 </style>
 </head>
 <body>
 <main>
 <h1>Configurazione</h1>
-<p class="sub">Collega il dispositivo alla tua rete Wi-Fi.</p>
+<p class="sub">Scegli come usare il dispositivo.</p>
 <div class="msg err banner" id="lastErr" role="alert"></div>
 <form class="card" id="f" autocomplete="off" novalidate>
+<div class="modes" role="radiogroup" aria-label="Modalità">
+<label class="mode sel"><input type="radio" name="mode" value="station" checked><span><b>Rete Wi-Fi di casa</b><small>Si collega al router: dashboard completa con grafici e ora esatta.</small></span></label>
+<label class="mode"><input type="radio" name="mode" value="ap"><span><b>Rete autonoma</b><small>Il dispositivo crea una sua rete: funziona senza router né Internet, con grafica semplificata.</small></span></label>
+</div>
+
+<div class="sect" id="staSect">
 <label>Rete Wi-Fi</label>
 <div class="nets" id="nets" role="listbox" aria-label="Reti disponibili"><div class="empty">Ricerca reti in corso...</div></div>
 <div class="netbar"><span class="hint" id="scanInfo"></span><button type="button" id="scan">&#8635; Aggiorna</button></div>
 <input id="ssid" name="ssid" maxlength="32" required placeholder="oppure scrivi il nome (rete nascosta)" style="margin-top:8px">
+</div>
 
-<label for="password">Password Wi-Fi <span class="hint" id="pwdHint">(vuota per reti aperte)</span></label>
+<div class="sect" id="apSect" hidden>
+<label for="apSsid">Nome della rete del dispositivo</label>
+<input id="apSsid" name="apSsid" maxlength="32" required>
+<div class="hint">Collegati a questa rete e apri http://192.168.4.1 per vedere la dashboard.</div>
+</div>
+
+<label for="password"><span id="pwdLabel">Password Wi-Fi</span> <span class="hint" id="pwdHint">(vuota per reti aperte)</span></label>
 <div class="row">
 <input id="password" name="password" type="password" maxlength="63">
 <button type="button" id="show">Mostra</button>
@@ -97,9 +117,21 @@ a{color:var(--accent)}
 (function(){
 var $=function(id){return document.getElementById(id)};
 var f=$('f'),msg=$('msg'),go=$('go');
-var FIELDS=['ssid','password','deviceName','hostname','apiKey'];
+var FIELDS=['ssid','apSsid','password','deviceName','hostname','apiKey'];
 var ADVANCED=['hostname','apiKey'];
 var apName='airmonitor-setup';
+
+// Mode: station (home Wi-Fi) or ap (standalone network of the device).
+function mode(){var r=f.querySelector('input[name=mode]:checked');return r?r.value:'station';}
+function applyMode(){
+  var ap=mode()==='ap';
+  $('staSect').hidden=ap;$('apSect').hidden=!ap;
+  Array.prototype.forEach.call(f.querySelectorAll('label.mode'),function(l){l.classList.toggle('sel',l.querySelector('input').checked)});
+  $('pwdLabel').textContent=ap?'Password della rete del dispositivo':'Password Wi-Fi';
+  go.textContent=ap?'Salva e crea la rete':'Salva e collega';
+  highlight();
+}
+Array.prototype.forEach.call(f.querySelectorAll('input[name=mode]'),function(r){r.addEventListener('change',applyMode)});
 
 // Advanced options: hidden until the arrow is pressed.
 var advBtn=$('advToggle'),adv=$('adv');
@@ -116,6 +148,7 @@ function fill(el,lines){
 }
 function show(kind,lines){msg.className='msg show '+kind;fill(msg,lines);}
 function mark(field){
+  if(field==='ssid'&&mode()==='ap')field='apSsid';
   FIELDS.forEach(function(k){$(k).classList.toggle('bad',k===field)});
   if(field){if(ADVANCED.indexOf(field)>=0)setAdv(true);$(field).focus();}
 }
@@ -130,6 +163,7 @@ $('hostname').addEventListener('input',hostHint);
 // Defaults, or the values of the attempt that did not connect.
 api('/api/v1/setup/info').then(function(i){
   if(i.apName)apName=i.apName;
+  if(i.defaultApSsid&&!$('apSsid').value)$('apSsid').value=i.defaultApSsid;
   ['ssid','deviceName','hostname','apiKey'].forEach(function(k){if(i[k]&&!$(k).value)$(k).value=i[k];});
   if(i.apiKey)setAdv(true);
   hostHint();highlight();
@@ -154,7 +188,7 @@ function highlight(){
     var on=el.dataset&&el.dataset.ssid===cur;el.classList.toggle('sel',!!on);el.setAttribute('aria-selected',on?'true':'false');
   });
   var n=networks.filter(function(x){return x.ssid===cur})[0];
-  $('pwdHint').textContent=n&&!n.secure?'(rete aperta: lascia vuota)':'(vuota per reti aperte)';
+  $('pwdHint').textContent=mode()==='ap'?'(almeno 8 caratteri)':n&&!n.secure?'(rete aperta: lascia vuota)':'(vuota per reti aperte)';
 }
 function pick(n){
   $('ssid').value=n.ssid;highlight();
@@ -186,6 +220,7 @@ function loadNets(refresh){
 }
 loadNets(false);
 $('scan').onclick=function(){loadNets(true)};
+applyMode();
 $('ssid').addEventListener('input',highlight);
 
 $('show').onclick=function(){
@@ -199,6 +234,10 @@ $('gen').onclick=function(){
 
 // Same rules as the firmware (validate() in Credentials.cpp), for a quick answer.
 function check(d){
+  if(d.mode==='ap'){
+    if(!d.ssid)return['ssid','Scrivi il nome della rete che il dispositivo deve creare.'];
+    if(d.password.length<8)return['password','La password della rete del dispositivo deve avere almeno 8 caratteri.'];
+  }
   if(!d.ssid)return['ssid','Scegli una rete dall\'elenco o scrivine il nome.'];
   if(d.password&&d.password.length<8)return['password','La password Wi-Fi deve avere almeno 8 caratteri (vuota per reti aperte).'];
   if(!d.deviceName)return['deviceName','Inserisci il nome del dispositivo.'];
@@ -210,6 +249,9 @@ function check(d){
 f.addEventListener('submit',function(e){
   e.preventDefault();
   var d={};FIELDS.forEach(function(k){d[k]=$(k).value});
+  d.mode=mode();
+  if(d.mode==='ap')d.ssid=d.apSsid;
+  delete d.apSsid;
   d.ssid=d.ssid.trim();d.deviceName=d.deviceName.trim();d.hostname=d.hostname.trim().toLowerCase();
   var bad=check(d);
   if(bad){mark(bad[0]);show('err',[bad[1]]);return;}
@@ -218,7 +260,14 @@ f.addEventListener('submit',function(e){
     if(r._code===200){
       $('lastErr').classList.remove('show');
       FIELDS.forEach(function(k){$(k).disabled=true});
+      Array.prototype.forEach.call(f.querySelectorAll('input[name=mode]'),function(r){r.disabled=true});
       go.textContent='Salvato';
+      if(d.mode==='ap'){
+        show('ok',['Impostazioni salvate. Il dispositivo si riavvia e crea la rete "'+d.ssid+'".',
+          'Collega questo telefono o PC alla rete "'+d.ssid+'" con la password appena scelta e apri:',{href:'http://192.168.4.1/'},
+          'oppure http://'+d.hostname+'.local/. Senza Internet la dashboard usa una grafica semplificata e lo storico mostra il tempo dall\'accensione.']);
+        return;
+      }
       show('ok',['Credenziali salvate. Il dispositivo si riavvia e si collega a "'+d.ssid+'".',
         'Collega questo telefono o PC alla rete "'+d.ssid+'" e apri:',{href:'http://'+d.hostname+'.local/'},
         'Se entro circa 30 secondi la connessione non riesce, la rete "'+apName+'" torna disponibile: ricollegati e questa pagina ti dirà cosa non ha funzionato.']);

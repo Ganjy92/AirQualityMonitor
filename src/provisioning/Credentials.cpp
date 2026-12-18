@@ -33,11 +33,21 @@ bool copyField(char* dst, size_t size, const char* src) {
 
 bool validate(Credentials& c, const char*& field, const char*& error) {
     // Wi-Fi: the SSID is up to 32 bytes, WPA2 passwords are 8-63 characters.
+    // The network the device creates (AccessPoint) is always protected.
+    const bool ap = c.mode == Credentials::Mode::AccessPoint;
     const size_t ssidLen = strlen(c.ssid);
-    if (ssidLen == 0) return fail("ssid", "inserisci il nome della rete Wi-Fi", field, error);
+    if (ssidLen == 0) {
+        return fail("ssid", ap ? "inserisci il nome della rete del dispositivo" : "inserisci il nome della rete Wi-Fi",
+                    field, error);
+    }
     if (ssidLen > 32) return fail("ssid", "nome della rete troppo lungo (max 32 caratteri)", field, error);
+    if (hasControlChars(c.ssid)) return fail("ssid", "il nome della rete contiene caratteri non validi", field, error);
 
     const size_t pwdLen = strlen(c.password);
+    if (ap && pwdLen < 8) {
+        return fail("password", "la password della rete del dispositivo deve avere almeno 8 caratteri", field,
+                    error);
+    }
     if (pwdLen > 0 && pwdLen < 8) {
         return fail("password", "la password Wi-Fi deve avere almeno 8 caratteri (vuota per reti aperte)",
                     field, error);

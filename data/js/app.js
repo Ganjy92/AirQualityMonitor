@@ -4,7 +4,9 @@
 //
 // Vanilla JS: fetches the REST API, renders metric cards, insights, charts
 // and diagnostics. Handles theme toggle, auto-refresh, timeouts and graceful
-// degradation when Chart.js / CDN is unavailable.
+// degradation when the CDN is unavailable (standalone mode, the device's own
+// network without Internet): basic styling from app.css ("no-cdn") and a
+// built-in SVG chart instead of Chart.js.
 
 const API_BASE = "api/v1";
 const REFRESH_MS = 5000;          // current values + status
@@ -54,6 +56,7 @@ const MOLD_BASIS_TEXT = {
 };
 
 let chart = null;
+let liteChart = false; // built-in SVG chart in use (Chart.js not loaded)
 let currentRange = 24; // hours
 let currentMetric = "temperature";
 let lastHistory = null;
@@ -672,9 +675,11 @@ function renderDiagnostics(status) {
     grid.innerHTML = "";
     if (!status) return;
 
-    const wifi = status.wifiConnected
-        ? status.signalStrengthDbm + " dBm"
-        : status.apMode ? "access point" : "disconnesso";
+    const wifi = status.standalone
+        ? "rete autonoma"
+        : status.wifiConnected
+            ? status.signalStrengthDbm + " dBm"
+            : status.apMode ? "access point" : "disconnesso";
     const rows = [
         ["IP", status.ip || "—"],
         ["Hostname", status.hostname ? status.hostname + ".local" : "—"],
@@ -722,11 +727,15 @@ function getCss(varName) {
 
 function setupChart() {
     if (typeof Chart === "undefined") {
-        console.warn("Chart.js non disponibile: modalità testuale");
-        document.querySelector(".chart-box").classList.add("d-none");
-        const fb = document.getElementById("chart-fallback");
-        fb.classList.remove("d-none");
-        fb.textContent = "Grafico non disponibile (Chart.js non caricato: serve accesso a Internet).";
+        // No Internet (standalone mode): simple chart drawn here.
+        console.warn("Chart.js non disponibile: grafico semplificato");
+        document.getElementById("history-chart").classList.add("d-none");
+        liteChart = true;
+        let resizeTimer = null;
+        window.addEventListener("resize", () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(() => renderChart(lastHistory, currentMetric), 200);
+        });
         return false;
     }
     const ctx = document.getElementById("history-chart");
@@ -782,16 +791,76 @@ function renderChart(history, metric) {
     }
 
     if (!chart) {
-        const fb = document.getElementById("chart-fallback");
-        if (data.length) {
-            fb.textContent = `${meta.label}: ultimo valore ${fmt(data[data.length - 1], meta.unit)} (${data.length} campioni)`;
-        }
+        if (liteChart) drawLiteChart(labels, data, meta);
         return;
     }
     chart.data.labels = labels;
     chart.data.datasets[0].data = data;
     chart.data.datasets[0].label = meta.label + (meta.unit ? " (" + meta.unit + ")" : "");
     chart.update();
+}
+
+// Line chart as SVG, no library: used when Chart.js could not be loaded.
+// Drawn at the box's pixel size (redrawn on resize) so text is not scaled.
+function drawLiteChart(labels, data, meta) {
+    const NS = "http://www.w3.org/2000/svg";
+    const box = document.querySelector(".chart-box");
+    const w = box.clientWidth || 600;
+    const h = box.clientHeight || 320;
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "lite-chart");
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", meta.label);
+    const add = (tag, attrs, text) => {
+        const node = document.createElementNS(NS, tag);
+        for (const k in attrs) node.setAttribute(k, attrs[k]);
+        if (text != null) node.textContent = text;
+        svg.appendChild(node);
+        return node;
+    };
+    box.querySelectorAll("svg.lite-chart").forEach((n) => n.remove());
+    box.appendChild(svg);
+
+    const title = meta.label + (meta.unit ? " (" + meta.unit + ")" : "");
+    add("text", { x: 4, y: 14, class: "axis-label" }, title);
+    if (!data.length) {
+        add("text", { x: w / 2, y: h / 2, "text-anchor": "middle", class: "axis-label" }, "Nessun dato");
+        return;
+    }
+
+    const pad = { l: 48, r: 14, t: 26, b: 26 };
+    const plotW = w - pad.l - pad.r;
+    const plotH = h - pad.t - pad.b;
+    let min = Math.min(...data);
+    let max = Math.max(...data);
+    if (min === max) { min -= 1; max += 1; }
+    const margin = (max - min) * 0.08;
+    min -= margin;
+    max += margin;
+    const decimals = max - min < 10 ? 1 : 0;
+    const last = data.length - 1;
+    const x = (i) => pad.l + (last === 0 ? plotW / 2 : (i * plotW) / last);
+    const y = (v) => pad.t + ((max - v) * plotH) / (max - min);
+
+    for (let k = 0; k <= 4; k++) {
+        const v = min + ((max - min) * k) / 4;
+        const yy = y(v).toFixed(1);
+        add("line", { x1: pad.l, x2: w - pad.r, y1: yy, y2: yy, class: "grid" });
+        add("text", { x: pad.l - 6, y: +yy + 4, "text-anchor": "end", class: "axis-label" }, v.toFixed(decimals));
+    }
+    const ticks = Math.min(Math.max(2, Math.floor(plotW / 110)), labels.length);
+    for (let k = 0; k < ticks; k++) {
+        const i = ticks === 1 ? 0 : Math.round((k * last) / (ticks - 1));
+        const anchor = k === 0 ? "start" : k === ticks - 1 ? "end" : "middle";
+        add("text", { x: x(i).toFixed(1), y: h - 6, "text-anchor": anchor, class: "axis-label" }, labels[i]);
+    }
+
+    const pts = data.map((v, i) => x(i).toFixed(1) + "," + y(v).toFixed(1));
+    const bottom = (pad.t + plotH).toFixed(1);
+    add("path", { d: `M${x(0).toFixed(1)},${bottom} L${pts.join(" L")} L${x(last).toFixed(1)},${bottom} Z`, class: "area" });
+    add("polyline", { points: pts.join(" "), class: "line" });
+    add("circle", { cx: x(last).toFixed(1), cy: y(data[last]).toFixed(1), r: 3, class: "dot" });
 }
 
 function renderChartStats(history, metric) {
@@ -910,7 +979,15 @@ function setupThemeToggle() {
 
 // ---- Boot ----------------------------------------------------------------
 
+// Bootstrap sets its --bs-* variables on :root: missing = CDN not reachable.
+function detectCdn() {
+    const loaded = getComputedStyle(document.documentElement).getPropertyValue("--bs-body-bg").trim() !== "";
+    document.documentElement.classList.toggle("no-cdn", !loaded);
+    if (!loaded) console.warn("Bootstrap non disponibile: stile di base");
+}
+
 async function boot() {
+    detectCdn();
     setupChart();
     setupThemeToggle();
     populateMetricSelect();

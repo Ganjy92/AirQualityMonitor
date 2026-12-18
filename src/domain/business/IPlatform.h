@@ -15,6 +15,7 @@ class IPlatform {
     struct NetworkInfo {
         bool connected = false;
         bool apMode = false;
+        bool standalone = false; // own network only (standalone mode), no router
         bool mdns = false;
         int32_t rssi = 0;
         char ip[16] = {0};

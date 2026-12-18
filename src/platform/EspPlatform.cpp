@@ -38,6 +38,7 @@ domain::business::IPlatform::NetworkInfo EspPlatform::network() const {
     NetworkInfo n;
     n.connected = mWifi.isConnected();
     n.apMode = mWifi.isApActive();
+    n.standalone = mWifi.isStandalone();
     n.mdns = mWifi.mdnsActive();
     n.rssi = mWifi.rssi();
     strncpy(n.ip, mWifi.ipAddress().c_str(), sizeof(n.ip) - 1);

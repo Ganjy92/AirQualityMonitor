@@ -23,6 +23,12 @@ Credentials::Status parseStatus(const char* s) {
     return Credentials::Status::Confirmed;
 }
 
+// Missing or unknown = Station: credentials saved by older firmware.
+Credentials::Mode parseMode(const char* s) {
+    if (s != nullptr && strcmp(s, "ap") == 0) return Credentials::Mode::AccessPoint;
+    return Credentials::Mode::Station;
+}
+
 bool readField(JsonDocument& doc, const char* key, char* dst, size_t size, const char*& error) {
     JsonVariant v = doc[key];
     if (v.isNull()) {
@@ -45,6 +51,7 @@ bool readField(JsonDocument& doc, const char* key, char* dst, size_t size, const
 size_t write(const Credentials& in, char* buf, size_t size) {
     JsonDocument doc;
     doc["v"] = kFormatVersion;
+    doc["mode"] = in.mode == Credentials::Mode::AccessPoint ? "ap" : "station";
     doc["ssid"] = in.ssid;
     doc["password"] = in.password;
     doc["hostname"] = in.hostname;
@@ -71,6 +78,12 @@ bool read(const char* text, size_t len, Credentials& out, const char*& error) {
         !readField(doc, "error", c.lastError, sizeof(c.lastError), error)) {
         return false;
     }
+    JsonVariant mode = doc["mode"];
+    if (!mode.isNull() && !mode.is<const char*>()) {
+        error = "campo non valido: deve essere una stringa";
+        return false;
+    }
+    c.mode = parseMode(mode.as<const char*>());
     c.status = parseStatus(doc["status"].as<const char*>());
     out = c;
     return true;

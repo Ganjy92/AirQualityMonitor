@@ -21,11 +21,15 @@ class CredentialStore;
 //  - captive portal: a DNS server answers every name with 192.168.4.1 and
 //    unknown URLs redirect to /login, so phones open the page by themselves;
 //    mDNS also answers http://<hostname>.local
-//  - /login: form with the list of the Wi-Fi networks found by a scan
-//  - POST /api/v1/setup/save: validates and saves the credentials as
-//    "pending", then the device restarts and tries them. If the first
-//    connection fails, the device comes back here with the values entered
-//    and the reason (see PendingConnection).
+//  - /login: choice of the mode, then the form
+//      * normal (station): the list of the Wi-Fi networks found by a scan
+//      * standalone (access point): name and password of the network the
+//        device will create, with the dashboard on it (no Internet)
+//  - POST /api/v1/setup/save: validates and saves the credentials, then the
+//    device restarts. Station credentials are saved as "pending" and tried:
+//    if the first connection fails, the device comes back here with the
+//    values entered and the reason (see PendingConnection). Standalone
+//    settings need no check and are saved as confirmed.
 //
 // There is no connection test from here: when the station joins the
 // router, the access point moves to the router's channel and the phone

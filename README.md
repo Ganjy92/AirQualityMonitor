@@ -18,6 +18,7 @@ directly on the device.
 - **REST API** (`/api/v1/*`) returning JSON.
 - **Remote sensors**: other devices on the local network can push their values with a generic JSON payload; they're shown on the dashboard next to the local sensors, marked as remote.
 - **Wall surface sensors**: a remote value tagged `surfaceTemperature` (or `surfaceHumidity`) can be promoted, by drag and drop on the dashboard, to feed the mold and condensation risk with the conditions at the wall instead of the room air.
+- **Two modes, chosen on the setup page**: connected to the home Wi-Fi (full dashboard), or standalone, with the device's own network and a simplified dashboard that needs no Internet.
 - **First setup from the browser**: no credentials in the source code. On first boot the device opens the setup page (`http://airmonitor.local/login`), saves the settings and restarts; if the first connection fails within 30 s it goes back to the setup page. Holding the FLASH button for 5 s erases them.
 - **Networking**: Wi-Fi station mode with auto-reconnect, a fallback access point when the network can't be reached, mDNS (`http://<hostname>.local`) and NTP time sync.
 - **Fully non-blocking main loop**.
@@ -153,11 +154,15 @@ Without stored credentials (first boot, or after a reset) the device starts in *
    default `airmonitor`).
 2. The setup page opens by itself (captive portal). Otherwise open
    **`http://airmonitor.local/login`** or `http://192.168.4.1/login`.
-3. Tap your network in the list (strongest first, with signal and lock icons; **Aggiorna** scans
+3. Choose the mode at the top of the page:
+   - **Rete Wi-Fi di casa** (normal): the device joins your router — steps 4-5 below;
+   - **Rete autonoma** (standalone): the device creates its own network — see
+     [Standalone mode](#standalone-mode).
+4. Tap your network in the list (strongest first, with signal and lock icons; **Aggiorna** scans
    again, hidden networks can be typed below the list), enter the password and, if you like, the
    device name. The hostname and the API key for remote sensors are under **Opzioni avanzate**
    (press the arrow).
-4. Press **Salva e collega**. The device saves the credentials, restarts and joins your network.
+5. Press **Salva e collega**. The device saves the credentials, restarts and joins your network.
    Reconnect the phone to your network and open `http://<hostname>.local`.
 
 There is no connection test from the setup page: when the ESP8266 joins the router, its access
@@ -172,6 +177,26 @@ The first real connection decides instead:
 
 The sensors keep measuring in setup mode, but the dashboard is available only after setup.
 The device only uses 2.4 GHz networks.
+
+#### Standalone mode
+
+For use without a router (e.g. a cellar or a site without Wi-Fi). On the setup page choose
+**Rete autonoma**, enter the name of the network the device will create (default: the device name)
+and its password (8-63 characters, required), then **Salva e crea la rete**. The device restarts as
+an access point only:
+
+- connect the phone or PC to that network and open **`http://192.168.4.1`** (or
+  `http://<hostname>.local`; any name typed in the browser leads to the device, its DNS answers
+  every name with its own address);
+- there is no Internet on that network, so the dashboard uses its **simplified graphics**: the
+  basic styling of `app.css` instead of Bootstrap, no icons, and a simple built-in SVG chart
+  instead of Chart.js;
+- there is no NTP: the history shows the time since power-on (`+2h 15m`) instead of the clock time;
+- remote sensors can join the same network and send to `http://192.168.4.1/api/v1/remote`
+  (the ESP8266 access point accepts up to 4 clients at once).
+
+The settings need no connection test and are kept until the next reset (FLASH button for 5 s),
+which goes back to the setup page where either mode can be chosen.
 
 #### Where the credentials are kept
 
@@ -202,7 +227,8 @@ are not erased by this reset.
   change only through the reset button). The access point shuts down once the station connection comes back.
 
 The dashboard loads Bootstrap, Bootstrap Icons and Chart.js from a CDN, so the **browser** needs
-Internet access for full styling and charts. Without it the page still works, with basic styling and no chart.
+Internet access for full styling and charts. Without it (always the case in standalone mode) the page
+still works, with basic styling and a simple built-in chart.
 
 ---
 

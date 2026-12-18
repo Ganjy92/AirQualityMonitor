@@ -423,3 +423,84 @@ body {
     font-size: 0.8rem;
     color: var(--muted);
 }
+
+/* ---- Offline styling ------------------------------------------------------
+   Standalone mode (the device's own network) has no Internet, so Bootstrap
+   from the CDN does not load. app.js then adds "no-cdn" to <html> and these
+   rules give the dashboard a basic layout: the Bootstrap classes it uses,
+   with the same values. Unused when Bootstrap is there. */
+
+/* :where() = no specificity: Bootstrap's .d-sm-inline etc. still win over it. */
+:where(.d-none) { display: none !important; }
+
+.no-cdn *, .no-cdn *::before, .no-cdn *::after { box-sizing: border-box; }
+.no-cdn body { margin: 0; font-size: 1rem; line-height: 1.5; }
+.no-cdn h5 { font-size: 1.25rem; font-weight: 500; margin: 0 0 0.5rem; }
+.no-cdn h6 { font-size: 1rem; font-weight: 500; margin: 0 0 0.5rem; }
+
+.no-cdn .container-fluid { width: 100%; padding: 0 0.75rem; }
+.no-cdn .py-4 { padding-top: 1.5rem; padding-bottom: 1.5rem; }
+.no-cdn .navbar { padding: 0.5rem 0; }
+.no-cdn .navbar > .container-fluid { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; }
+.no-cdn .navbar-brand { font-size: 1.25rem; font-weight: 500; }
+.no-cdn .border-bottom { border-bottom: 1px solid var(--border); }
+
+.no-cdn .d-flex { display: flex; }
+.no-cdn .flex-wrap { flex-wrap: wrap; }
+.no-cdn .align-items-center { align-items: center; }
+.no-cdn .gap-2 { gap: 0.5rem; }
+.no-cdn .ms-auto { margin-left: auto; }
+.no-cdn .ms-2 { margin-left: 0.5rem; }
+.no-cdn .ms-3 { margin-left: 1rem; }
+.no-cdn .me-1 { margin-right: 0.25rem; }
+.no-cdn .me-2 { margin-right: 0.5rem; }
+.no-cdn .mb-0 { margin-bottom: 0; }
+.no-cdn .mb-2 { margin-bottom: 0.5rem; }
+.no-cdn .mb-3 { margin-bottom: 1rem; }
+.no-cdn .mb-4 { margin-bottom: 1.5rem; }
+.no-cdn .mt-1 { margin-top: 0.25rem; }
+.no-cdn .mt-2 { margin-top: 0.5rem; }
+.no-cdn .small { font-size: 0.875em; }
+.no-cdn .text-muted { color: var(--muted); }
+.no-cdn .fw-semibold { font-weight: 600; }
+.no-cdn .w-auto { width: auto; }
+
+/* Grid (gutter g-3 = 1rem). */
+.no-cdn .row { display: flex; flex-wrap: wrap; margin: -1rem -0.5rem 0; }
+.no-cdn .row > * { width: 100%; max-width: 100%; padding: 0 0.5rem; margin-top: 1rem; }
+.no-cdn .col-12 { width: 100%; }
+.no-cdn .col-6 { width: 50%; }
+@media (min-width: 576px) {
+    .no-cdn .d-sm-inline { display: inline !important; }
+}
+@media (min-width: 768px) {
+    .no-cdn .col-md-4 { width: 33.3333%; }
+    .no-cdn .col-md-6 { width: 50%; }
+    .no-cdn .d-md-inline { display: inline !important; }
+}
+@media (min-width: 992px) {
+    .no-cdn .col-lg-2 { width: 16.6667%; }
+    .no-cdn .col-lg-3 { width: 25%; }
+    .no-cdn .col-lg-4 { width: 33.3333%; }
+    .no-cdn .col-lg-8 { width: 66.6667%; }
+}
+
+/* Components. */
+.no-cdn .card { background-color: var(--card-bg); border: 1px solid var(--border); border-radius: 0.375rem; }
+.no-cdn .card-body { padding: 1rem; }
+.no-cdn .alert { padding: 1rem; border: 1px solid var(--border); border-radius: 0.375rem; background-color: var(--card-bg); }
+.no-cdn .badge { display: inline-block; padding: 0.35em 0.65em; font-size: 0.75em; font-weight: 700; line-height: 1; color: #fff; border-radius: 0.375rem; }
+.no-cdn .btn { display: inline-block; padding: 0.375rem 0.75rem; font: inherit; color: var(--text); background: transparent; border: 1px solid transparent; border-radius: 0.375rem; cursor: pointer; }
+.no-cdn .btn-sm { padding: 0.25rem 0.5rem; font-size: 0.875rem; }
+.no-cdn .btn-link { color: var(--accent); text-decoration: underline; }
+.no-cdn .btn-group { display: inline-flex; }
+.no-cdn .btn-group > .btn + .btn { margin-left: -1px; }
+.no-cdn .form-select { padding: 0.25rem 0.5rem; font: inherit; font-size: 0.875rem; border: 1px solid var(--border); border-radius: 0.375rem; }
+
+/* Built-in chart (SVG), used when Chart.js is not available. */
+.lite-chart { width: 100%; height: 100%; display: block; }
+.lite-chart .grid { stroke: var(--chart-grid); stroke-width: 1; }
+.lite-chart .axis-label { fill: var(--chart-text); font-size: 11px; }
+.lite-chart .line { fill: none; stroke: var(--accent); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.lite-chart .area { fill: var(--accent); opacity: 0.13; }
+.lite-chart .dot { fill: var(--accent); }

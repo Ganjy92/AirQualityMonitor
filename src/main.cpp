@@ -16,6 +16,13 @@
 // sensors still run, but the network part is the setup page
 // (provisioning::SetupPortal). Holding the reset button (FLASH, GPIO0) for
 // 5 s erases the credentials and restarts into setup mode.
+//
+// The setup page offers two modes:
+//   - normal (station): joins the home Wi-Fi, NTP time, full dashboard
+//   - standalone (access point): the device creates its own network and
+//     serves the dashboard there. No Internet: no NTP (history shows the
+//     uptime) and no CDN libraries (the dashboard uses its own basic
+//     styling and chart).
 
 #include <Arduino.h>
 #include <ESP8266WiFi.h>
@@ -108,6 +115,10 @@ void applyCredentials(const provisioning::Credentials& c) {
     gConfig.hostname = c.hostname;
     gConfig.deviceName = c.deviceName;
     gConfig.remoteApiKey = c.apiKey;
+}
+
+bool isStandalone(const provisioning::Credentials& c) {
+    return c.mode == provisioning::Credentials::Mode::AccessPoint;
 }
 
 // `previous`: the credentials whose first connection failed (form prefill).
@@ -241,7 +252,8 @@ void setup() {
     const bool configured = hasCredentials && !lastAttemptFailed;
     if (configured) {
         applyCredentials(gCredentials);
-        gCredentialsPending = gCredentials.status == provisioning::Credentials::Status::Pending;
+        gCredentialsPending = !isStandalone(gCredentials) &&
+                              gCredentials.status == provisioning::Credentials::Status::Pending;
     }
     gLog.info("Avvio %s v%s", gConfig.deviceName, gConfig.firmwareVersion);
     gSourceStore.load(gSources);
@@ -282,6 +294,12 @@ void setup() {
     if (!configured) {
         // Setup page only (the dashboard comes after setup).
         startSetupMode(lastAttemptFailed ? &gCredentials : nullptr);
+    } else if (isStandalone(gCredentials)) {
+        // Own network, no router: dashboard at http://192.168.4.1. No NTP
+        // (no Internet): the history uses the uptime.
+        gWifi.beginStandalone(gConfig.hostname, gCredentials.ssid, gCredentials.password, gConfig.useMdns);
+        gHttp.begin();
+        gLog.info("Server HTTP avviato sulla porta 80");
     } else {
         // Network (non-blocking: the loop starts immediately). While the new
         // credentials are being tried there is no fallback access point: if

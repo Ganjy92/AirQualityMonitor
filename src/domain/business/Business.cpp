@@ -212,6 +212,7 @@ services::StatusDto Business::getStatus() {
     strncpy(dto.ip, net.ip, sizeof(dto.ip) - 1);
     dto.wifiConnected = net.connected;
     dto.apMode = net.apMode;
+    dto.standalone = net.standalone;
     dto.mdns = net.mdns;
     dto.signalStrengthDbm = net.rssi;
     dto.uptimeSeconds = mPlatform.uptimeSeconds();

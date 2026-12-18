@@ -16,8 +16,14 @@ struct Credentials {
     // the setup page comes back (with `lastError`).
     enum class Status : uint8_t { Confirmed = 0, Pending = 1, Failed = 2 };
 
-    char ssid[33] = {0};       // Wi-Fi network, 1-32 bytes
-    char password[64] = {0};   // Wi-Fi password, "" (open network) or 8-63 chars
+    // Station: joins the Wi-Fi network `ssid` (the usual mode).
+    // AccessPoint: standalone, the device creates its own network `ssid`
+    // and serves the dashboard there (no Internet: no NTP, no CDN).
+    enum class Mode : uint8_t { Station = 0, AccessPoint = 1 };
+
+    Mode mode = Mode::Station;
+    char ssid[33] = {0};       // Station: network to join. AccessPoint: network to create. 1-32 bytes
+    char password[64] = {0};   // Station: "" (open network) or 8-63 chars. AccessPoint: 8-63 chars
     char hostname[33] = {0};   // mDNS name: http://<hostname>.local
     char deviceName[33] = {0}; // name shown on the dashboard
     char apiKey[65] = {0};     // X-Api-Key for POST /api/v1/remote, "" = none

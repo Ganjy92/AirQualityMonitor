@@ -2,7 +2,23 @@
 
 All notable changes to AirMonitor. Details on each feature are in the [README](README.md).
 
-## [Unreleased] — branch `feature/surfaceSensorRoles`
+## [Unreleased] — branch `feature/standaloneMode`
+
+### Standalone mode (access point)
+
+- **Mode choice on the setup page**: after first boot or a reset, `/login` offers **Rete Wi-Fi di
+  casa** (station, as before) or **Rete autonoma** (the device creates its own network).
+- **Standalone**: access point only, network name and password (8-63 characters, required) chosen on
+  the setup page. Dashboard at `http://192.168.4.1` or `http://<hostname>.local`; a DNS server answers
+  every name with the device, so CDN requests fail at once instead of hanging. No NTP: the history
+  shows the uptime. Saved as confirmed (no first-connection check).
+- **Credentials**: new `"mode"` field (`"station"` / `"ap"`); credentials saved by older firmware read
+  as station. `GET /api/v1/status` returns `standalone`.
+- **Dashboard without Internet**: when Bootstrap does not load, `app.js` adds `no-cdn` to `<html>` and
+  `app.css` provides a basic layout for the Bootstrap classes in use; when Chart.js does not load, the
+  history is drawn as a simple SVG line chart (it was a text line). Diagnostics show "rete autonoma".
+
+## Branch `feature/surfaceSensorRoles`
 
 ### Wall surface sensors (promotion of remote sensors)
 
